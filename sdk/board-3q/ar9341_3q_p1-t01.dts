@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "ar9341.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/mtd/partitions/uimage.h>
+
+/ {
+	model = "3Q P1-T01";
+	compatible = "3q,p1-t01", "qca,ar9341";
+
+	chosen {
+		/*
+		 * Vendor U-Boot passes root=/dev/mtdblock2 and an incompatible
+		 * mtdparts= for its own layout. CONFIG_MIPS_CMDLINE_FROM_DTB
+		 * makes the kernel use this instead; rootfstype is appended by
+		 * the kernel built-in cmdline and root= is auto-selected from
+		 * the mtdsplit "rootfs" partition (CONFIG_MTD_ROOTFS_ROOT_DEV).
+		 */
+		bootargs = "console=ttyS0,115200";
+	};
+
+	aliases {
+		led-boot = &led_network_green;
+		led-failsafe = &led_network_red;
+		led-running = &led_network_green;
+		led-upgrade = &led_network_red;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_internet: internet {
+			label = "green:internet";
+			gpios = <&gpio 2 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_network_green: network-green {
+			label = "green:network";
+			gpios = <&gpio 18 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_network_red: network-red {
+			label = "red:network";
+			gpios = <&gpio 22 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		power {
+			label = "power";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio 19 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	virtual_flash {
+		compatible = "mtd-concat";
+		devices = <&fwconcat0 &fwconcat1 &fwconcat2>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				reg = <0x0 0x0>;
+				label = "firmware";
+				compatible = "openwrt,uimage", "denx,uimage";
+				openwrt,ih-magic = <IH_MAGIC_OKLI>;
+			};
+		};
+	};
+};
+
+&ref {
+	clock-frequency = <25000000>;
+};
+
+&pinmux {
+	/*
+	 * 3Q P1-T01: do not use the DB120 switch LED pinmux (it steals
+	 * GPIO16/18/19/20/21/22 and breaks the LTE modem control lines).
+	 * Return these pads to plain GPIO like the vendor board init does.
+	 */
+	pmx_3q_gpio: pinmux-3q-gpio {
+		pinctrl-single,bits = <0x00 0x0 0xffff0000>, /* GPIO2, GPIO3 */
+				      <0x04 0x0 0x000000ff>, /* GPIO4 */
+				      <0x08 0x0 0xff000000>, /* GPIO11 only; keep GPIO10 = UART0_SOUT */
+				      <0x10 0x0 0xffff00ff>, /* GPIO16, GPIO18, GPIO19 */
+				      <0x14 0x0 0x00ffffff>; /* GPIO20, GPIO21, GPIO22 */
+	};
+};
+
+&gpio {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pmx_3q_gpio &jtag_disable_pins>;
+
+	/* LED / misc outputs driven the same way as the vendor board init */
+	gpio0-out {
+		gpio-hog;
+		gpios = <0 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "gpio0-low";
+	};
+
+	gpio1-out {
+		gpio-hog;
+		gpios = <1 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "gpio1-high";
+	};
+
+	/* LTE modem control lines (3Q P1-T01 vendor gpio names) */
+	lte-power-enable {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "lte-power-enable";
+	};
+
+	sys-power-ps-hold {
+		gpio-hog;
+		gpios = <4 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sys-power-ps-hold";
+	};
+
+	gpio11-out {
+		gpio-hog;
+		gpios = <11 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "gpio11-low";
+	};
+
+	gpio12-out {
+		gpio-hog;
+		gpios = <12 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "gpio12-low";
+	};
+
+	gpio14-out {
+		gpio-hog;
+		gpios = <14 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "gpio14-low";
+	};
+
+	module-ant-select-n {
+		gpio-hog;
+		gpios = <16 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "module-ant-select-n";
+	};
+
+	module-ant-select {
+		gpio-hog;
+		gpios = <20 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "module-ant-select";
+	};
+
+	lte-soft-en {
+		gpio-hog;
+		gpios = <21 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "lte-soft-en";
+	};
+};
+
+&spi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			uboot: partition@0 {
+				label = "u-boot";
+				reg = <0x000000 0x040000>;
+				read-only;
+			};
+
+			partition@40000 {
+				label = "u-boot-env";
+				reg = <0x040000 0x010000>;
+				read-only;
+			};
+
+			/*
+			 * Virtual firmware layout. Vendor U-Boot always runs
+			 * "bootm 0x9f580000", so the OpenWrt loader uImage
+			 * lives at flash 0x580000 and the firmware concat
+			 * skips it:
+			 *   virtual firmware = fwconcat0 (0x50000..0x580000)
+			 *                    + fwconcat1 (0x590000..0x680000)
+			 *                    + fwconcat2 (0x690000..0x7e0000)
+			 */
+			fwconcat0: partition@50000 {
+				label = "fwconcat0";
+				reg = <0x050000 0x530000>;
+			};
+
+			partition@580000 {
+				label = "loader";
+				reg = <0x580000 0x010000>;
+			};
+
+			fwconcat1: partition@590000 {
+				label = "fwconcat1";
+				reg = <0x590000 0x0f0000>;
+			};
+
+			partition@680000 {
+				label = "vendor-loader";
+				reg = <0x680000 0x010000>;
+				read-only;
+			};
+
+			fwconcat2: partition@690000 {
+				label = "fwconcat2";
+				reg = <0x690000 0x150000>;
+			};
+
+			/*
+			 * On this board the vendor "nvram" partition (not the
+			 * blank "art" partition at 0x7f0000) holds the WiFi
+			 * MACs and the AR9300 calibration data.
+			 */
+			partition@7e0000 {
+				label = "nvram";
+				reg = <0x7e0000 0x010000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					macaddr_art_0: macaddr@0 {
+						reg = <0x0 0x6>;
+					};
+
+					macaddr_art_6: macaddr@6 {
+						reg = <0x6 0x6>;
+					};
+
+					calibration_art_1000: calibration@1000 {
+						reg = <0x1000 0x440>;
+					};
+
+					calibration_art_5000: calibration@5000 {
+						reg = <0x5000 0x440>;
+					};
+				};
+			};
+
+			partition@7f0000 {
+				label = "art";
+				reg = <0x7f0000 0x010000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&eth1 {
+	status = "okay";
+
+	nvmem-cells = <&macaddr_art_6>;
+	nvmem-cell-names = "mac-address";
+
+	gmac-config {
+		device = <&gmac>;
+		switch-phy-swap = <0>;
+		switch-only-mode = <1>;
+	};
+};
+
+&builtin_switch {
+	/delete-property/qca,phy4-mii-enable;
+};
+
+&wmac {
+	status = "okay";
+
+	/* CMIIT 2014CP2528: 2.4 GHz only, EEPROM opFlags advertises 5G too */
+	ieee80211-freq-limit = <2400000 2500000>;
+
+	nvmem-cells = <&calibration_art_1000>;
+	nvmem-cell-names = "calibration";
+};
+
+&usb {
+	status = "okay";
+};
+
+&usb_phy {
+	status = "okay";
+};

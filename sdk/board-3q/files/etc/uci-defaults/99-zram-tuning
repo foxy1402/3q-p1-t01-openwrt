@@ -1,0 +1,22 @@
+#!/bin/sh
+# Tune zram and swap behavior for the 64 MB 3Q P1-T01.
+# zram-swap reads zram_size_mb / zram_comp_algo from system.@system[0].
+
+if uci -q get system.@system[0] >/dev/null 2>&1; then
+	[ -z "$(uci -q get system.@system[0].zram_size_mb)" ] && \
+		uci set system.@system[0].zram_size_mb='48'
+	[ -z "$(uci -q get system.@system[0].zram_comp_algo)" ] && \
+		uci set system.@system[0].zram_comp_algo='lz4'
+fi
+
+# /etc/sysctl.conf is preserved across sysupgrade; append settings once.
+SYSCTL=/etc/sysctl.conf
+touch "$SYSCTL"
+add_sysctl() {
+	grep -qE "^[[:space:]]*$1[[:space:]]*=" "$SYSCTL" 2>/dev/null || \
+		echo "$1=$2" >> "$SYSCTL"
+}
+add_sysctl vm.swappiness 100
+add_sysctl vm.page-cluster 0
+
+:

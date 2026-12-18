@@ -1,0 +1,25 @@
+# 3Q P1-T01 OpenWrt image repository
+#
+# Default-deny: ignore everything in the workspace, then explicitly allow only
+# the curated public sources. This keeps flash dumps, vendor blobs, router
+# configuration backups, serial/TFTP logs, generated images, downloaded SDK
+# archives, and personal helper scripts out of git even if new files appear.
+
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+
+# Board support sources
+!/sdk/
+/sdk/*
+!/sdk/board-3q/
+/sdk/board-3q/*
+!/sdk/board-3q/ar9341_3q_p1-t01.dts
+!/sdk/board-3q/gen_patches.py
+!/sdk/board-3q/make_install_chunks.py
+!/sdk/board-3q/files/
+
+# Portable uImage/LZMA repacking helpers used for the install payloads
+!/repack_initramfs_lz.py
+!/repack_loader_lz.py
