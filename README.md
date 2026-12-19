@@ -28,6 +28,8 @@ vendor U-Boot and the original NVRAM/calibration data.
 - ath79 fixes for this board: EHCI/USB PHY bring-up, GPIO/pinmux cleanup, and
   the vendor flash layout.
 - 2.4 GHz Wi-Fi and the original LEDs are supported.
+- Red **reset** button: a short press reboots, a 5 s hold restores factory
+  defaults, and holding it while powering on enters failsafe mode.
 
 ---
 
@@ -40,6 +42,7 @@ vendor U-Boot and the original NVRAM/calibration data.
 | Flash | 8 MB SPI NOR |
 | Ethernet | 2 x 10/100 through an AR8229 switch |
 | Wi-Fi | 2.4 GHz 802.11n |
+| Buttons | Red reset/WPS button (GPIO 15); slide power switch (GPIO 19) |
 | WWAN | Internal USB 2.0 mini-PCIe slot; original card is a 3Q LM9105 |
 | Serial console | 115200 8N1, 3.3 V TTL |
 
@@ -66,15 +69,15 @@ The sysupgrade image is **not** a standalone first-install image: it relies on
 the OpenWrt loader already being present at `0x580000`. Use the four install
 chunks for a first install or recovery.
 
-### v1.0.0 checksums
+### v1.1.0 checksums
 
 | File | SHA256 |
 |---|---|
-| `openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin` | `abbd2881aa7c33b2b0ecdad36117f9cea1967e54f55254a62a720ff70e403b57` |
-| `openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin` | `75ee17ee6dc3b54b1b389a815cf2933bab6cf8aaf77dcc3837ecaae57bcb347c` |
-| `fwconcat0.bin` | `566bf7d5a3738571d50f2e1c9625f21fcab766e60c7e8c992cf43b14004a6d74` |
+| `openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin` | `39794f3724bbb677e7b72bd21d46de0156f671a3b38b197a51849db10e5f5c94` |
+| `openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin` | `655aae7618a06a596e97cebf0dc71225bbea4a455dd32cd2f58fd4e22a7c955b` |
+| `fwconcat0.bin` | `7665f6885adfd27d4f6f06b1cf5cc86a4d6ceae5a599466ef5cb23d2f2294326` |
 | `fwconcat1.bin` | `df562831572780d67b053f39feae69976e04829d564a0cba49ceaa020c6a80aa` |
-| `fwconcat2.bin` | `c0e14ffd8de287d65ab3ae76241e1f5d01819c99f92b2be05d004165a8a29313` |
+| `fwconcat2.bin` | `ff003fe07c0ac360bc3dc1c25f410afe084b5c7783ed000d17e4bf7fd09df8b2` |
 | `loader.bin` | `9436a973fa18c91d6cf41d0d99116d814b55c8587ea80ddae61f9380278b7c93` |
 
 Verify a download with:
@@ -300,6 +303,51 @@ check the configuration. The console prompt is `root@OpenWrt:~#`.
 Keep a full flash backup before experimenting. A full 8 MB dump can be restored
 later from the initramfs with `mtd write`, but that procedure is outside the
 scope of this README.
+
+### Failsafe mode
+
+Press the red reset button while the router is starting up: hold it while
+switching the router on and keep holding it for about 10 seconds. The button
+only needs to be pressed at some point in the first few seconds after the
+U-Boot banner, so a press during that window triggers failsafe even if the
+button was not held from the start. OpenWrt then stays in failsafe mode
+instead of loading the saved configuration:
+
+- The router answers on `192.168.1.1` with an SSH shell (`ssh root@192.168.1.1`,
+  press Enter when asked for the password; the host key is generated on each
+  boot). There is no DHCP and no web interface in failsafe, so give your
+  computer a static address such as `192.168.1.2` if it does not already have
+  one from the router.
+- A root shell is also available on the serial console.
+
+Run `reboot` to leave failsafe without changing anything, or
+`firstboot -y && reboot` to restore factory defaults.
+
+Because of this, do not press the red button while the router is booting
+unless you want failsafe mode. If the router comes up without its web
+interface and only answers to SSH, it is in failsafe: power-cycle it without
+touching the button.
+
+---
+
+## Buttons
+
+| Control | GPIO | Behaviour |
+|---|---:|---|
+| Red reset button | 15 | Pressed for under 1 s: reboot. 1–4 s: nothing. 5 s or longer: factory reset. Pressed while the router is starting up: failsafe mode. |
+| Slide power switch | 19 | Hardware on/off switch. Its detect line is exported as the `power` button. |
+
+The red button is the vendor's `wps_rst_key` input and is mapped to OpenWrt's
+standard `reset` action, so `/etc/rc.button/reset` can be edited to change
+what a short press does. The reboot is a clean shutdown that takes a couple of
+seconds, so the router does not switch off the moment you release the button;
+pressing it again during that time has no effect. The factory reset runs
+`jffs2reset -y && reboot` and erases every setting, including the AutoWAN port
+roles. After a factory reset the router is back at `192.168.1.1` with no root
+password, so save a settings backup first (`sysupgrade -b backup.tar.gz`); if
+your computer gets no address on one jack after the reset, wait a few seconds
+or use the other one until AutoWAN has settled the port roles.
+All four behaviours above were tested on hardware.
 
 ---
 

@@ -226,9 +226,13 @@ if "3q,p1-t01)" in net:
 else:
     anchor = "\tatheros,db120)\n"
     assert anchor in net
+    # The single enabled GMAC registers as netdev eth0 (not eth1 like the
+    # DB120). VN is the default regulatory domain of this Vietnamese-market
+    # board; users elsewhere can change it in LuCI.
     case = """\t3q,p1-t01)
+\t\tucidef_set_country "VN"
 \t\tucidef_add_switch "switch0" \\
-\t\t\t"0@eth1" "1:wan" "2:lan:1" "3:lan:2" "4:lan:3" "5:lan:4"
+\t\t\t"0@eth0" "1:wan" "2:lan:1" "3:lan:2" "4:lan:3" "5:lan:4"
 \t\t;;
 """
     net = net.replace(anchor, case + anchor, 1)
