@@ -1,0 +1,25 @@
+import { popen } from 'fs';
+
+// "wwan" object: the state of the cellular modem, for Status -> Modem.
+const methods = {
+	status: {
+		args: {},
+		call: function(request) {
+			const fd = popen('/usr/bin/wwan-status --json 2>/dev/null');
+			if (!fd)
+				return {};
+
+			const out = fd.read('all');
+			fd.close();
+
+			let result = {};
+			try {
+				result = json(out);
+			}
+			catch (e) {}
+			return (type(result) === 'object') ? result : {};
+		}
+	}
+};
+
+return { wwan: methods };

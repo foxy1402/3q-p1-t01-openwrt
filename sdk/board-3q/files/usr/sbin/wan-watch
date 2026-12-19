@@ -1,0 +1,140 @@
+#!/bin/sh
+# Internet LED and uplink watchdog.
+#
+# Every few seconds each uplink, the wired WAN and the cellular interface, is
+# tested by pinging public addresses through it.  The green internet LED shows
+# the result: on = internet reachable, blinking = a link is up but there is no
+# internet, off = no link.  While the wired uplink is up but has no internet
+# and the cellular connection has, traffic is sent over the cellular
+# connection until the wired uplink works again.
+#
+# Usage: wan-watch            run as a service
+#        wan-watch once       one check (LED and /tmp/wanwatch.state)
+#        wan-watch status     print the last result
+#
+# Settings in /etc/config/wanwatch: wanwatch.main.interval (seconds),
+# wanwatch.main.failover (0 turns the switch-over off), wanwatch.main.targets
+# (addresses to ping when the defaults are blocked).
+
+. /lib/functions.sh
+
+LED=${WANWATCH_LED:-/sys/class/leds/green:internet}
+WIRED=${WANWATCH_WIRED:-wan}
+CELL=${WANWATCH_CELL:-wwan}
+
+interval=$(uci -q get wanwatch.main.interval)
+[ -n "$interval" ] || interval=5
+failover_allowed=1
+[ "$(uci -q get wanwatch.main.failover)" = 0 ] && failover_allowed=0
+TARGETS=${WANWATCH_TARGETS:-$(uci -q get wanwatch.main.targets)}
+[ -n "$TARGETS" ] || TARGETS="1.1.1.1 8.8.8.8"
+wired_targets=${WANWATCH_WIRED_TARGETS:-$TARGETS}
+cell_targets=${WANWATCH_CELL_TARGETS:-$TARGETS}
+
+case "$1" in
+status) cat /tmp/wanwatch.state 2>/dev/null; exit 0 ;;
+once) WANWATCH_ONCE=1 ;;
+esac
+
+led() {
+	[ -d "$LED" ] || return 0
+	case "$1" in
+	on) echo none > "$LED/trigger"; cat "$LED/max_brightness" > "$LED/brightness" ;;
+	blink) echo timer > "$LED/trigger"; echo 200 > "$LED/delay_on"; echo 800 > "$LED/delay_off" ;;
+	off) echo none > "$LED/trigger"; echo 0 > "$LED/brightness" ;;
+	esac
+}
+
+# "up" flag and device of an interface: "true wwan0", or nothing
+interface() {
+	ubus call network.interface."$1" status 2>/dev/null | jsonfilter -e '@.up' -e '@.l3_device' 2>/dev/null | tr '\n' ' '
+}
+
+# can the internet be reached through a device?
+reaches() {
+	local dev="$1" t
+	[ -n "$dev" ] && ip link show dev "$dev" 2>/dev/null | grep -q -w UP || return 1
+	for t in $2; do
+		ping -c1 -W2 -I "$dev" "$t" >/dev/null 2>&1 && return 0
+	done
+	return 1
+}
+
+link_state() {
+	if [ -z "$1" ]; then echo down; elif [ "$2" = 1 ]; then echo ok; else echo nointernet; fi
+}
+
+# The switch-over is a second default route, with a metric lower than the wired
+# uplink's, over the cellular connection.  netifd's own routes stay as they are,
+# and the checks through the wired uplink are bound to its device, so they keep
+# working while the switch-over is active.
+FAILOVER_METRIC=5
+failover=0
+
+clean_failover() {
+	local d
+	for d in $(ip -4 route show 2>/dev/null | sed -n 's/^default\( .*\)* dev \([^ ]*\)\( .*\)* metric '"$FAILOVER_METRIC"'[[:space:]]*$/\2/p'); do
+		ip -4 route del default dev "$d" metric $FAILOVER_METRIC 2>/dev/null
+	done
+}
+
+set_failover() {
+	local cell gw
+	if [ "$1" = 1 ]; then
+		[ "$failover" = 0 ] && [ "$failover_allowed" = 1 ] || return 0
+		set -- $(interface "$CELL")
+		cell="$2"
+		[ -n "$cell" ] || return 1
+		gw=$(ip -4 route show 2>/dev/null | sed -n 's/^default via \([0-9.]*\) dev '"$cell"'\( .*\)*$/\1/p' | tr -d ' ' | head -n 1)
+		if [ -n "$gw" ]; then
+			ip -4 route replace default via "$gw" dev "$cell" metric $FAILOVER_METRIC
+		else
+			ip -4 route replace default dev "$cell" metric $FAILOVER_METRIC
+		fi
+		failover=1
+		logger -t wan-watch "the wired uplink has no internet: traffic goes over the cellular connection"
+	else
+		[ "$failover" = 1 ] || return 0
+		failover=0
+		clean_failover
+		logger -t wan-watch "traffic goes over the wired uplink again"
+	fi
+}
+
+if [ -n "$WANWATCH_ONCE" ]; then
+	# a single check keeps what it set, the LED and the switch-over route
+	clean_failover
+else
+	trap 'set_failover 0; led off; rm -f /tmp/wanwatch.state' EXIT
+	trap 'set_failover 0; led off; rm -f /tmp/wanwatch.state; exit 0' INT TERM
+	clean_failover
+fi
+
+while :; do
+	set -- $(interface "$WIRED"); wired="$2"; [ "$1" = true ] || wired=""
+	set -- $(interface "$CELL"); cell="$2"; [ "$1" = true ] || cell=""
+
+	wired_ok=0
+	cell_ok=0
+	[ -n "$wired" ] && reaches "$wired" "$wired_targets" && wired_ok=1
+	[ -n "$cell" ] && reaches "$cell" "$cell_targets" && cell_ok=1
+
+	if [ "$wired_ok" = 1 ] || [ "$cell_ok" = 1 ]; then
+		led on
+	elif [ -n "$wired" ] || [ -n "$cell" ]; then
+		led blink
+	else
+		led off
+	fi
+
+	if [ "$cell_ok" = 1 ] && [ -n "$wired" ] && [ "$wired_ok" = 0 ]; then
+		set_failover 1
+	else
+		set_failover 0
+	fi
+
+	echo "wired=$(link_state "$wired" "$wired_ok") cell=$(link_state "$cell" "$cell_ok") failover=$failover" > /tmp/wanwatch.state
+
+	[ -n "$WANWATCH_ONCE" ] && break
+	sleep "$interval"
+done

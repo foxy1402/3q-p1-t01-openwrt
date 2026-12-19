@@ -1,0 +1,26 @@
+#!/bin/sh
+# Send an AT command to a modem serial port and print the response lines.
+# Usage: wwan-at <tty> <command>       e.g. wwan-at /dev/ttyUSB1 'AT+CPIN?'
+#
+# The image has no terminal-emulation tool, so this talks to the port with the
+# kernel's default line settings: the modem's CR line endings arrive as newlines
+# and the port echoes the command back.
+
+[ -c "$1" ] && [ -n "$2" ] || exit 2
+
+exec 3<>"$1" || exit 1
+printf '%s\r' "$2" >&3
+
+quiet=0
+while [ "$quiet" -lt 4 ]; do
+	if IFS= read -t 1 -r line <&3; then
+		quiet=0
+		case "$line" in
+			OK|ERROR|*ERROR|*+CME\ ERROR*|*+CMS\ ERROR*) break ;;
+			?*) echo "$line" ;;
+		esac
+	else
+		quiet=$((quiet + 1))
+	fi
+done
+exec 3>&-

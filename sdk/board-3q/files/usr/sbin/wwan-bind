@@ -1,0 +1,244 @@
+#!/bin/sh
+# Bind kernel drivers to cellular modems the kernel does not know, such as the
+# Longsung U8300 (1c9e:9b05) built into the 3Q P1-T01.  For such modems the
+# serial driver claims the AT ports but nothing claims the QMI control
+# function, so no control port (/dev/cdc-wdm0) and no network interface appear.
+#
+# Usage: wwan-bind all            check every USB device (at boot)
+#        wwan-bind <name> [wait]  check one device, e.g. "1-1"; "wait" lets the
+#                                  kernel finish probing first (hotplug)
+#
+# Per device:
+#  1. If no driver claimed any of its vendor-specific interfaces, let the
+#     serial driver (option) take them so that AT ports exist.
+#  2. If it has no network function, treat the highest-numbered vendor-specific
+#     interface with three endpoints as the QMI control port and bind qmi_wwan
+#     to it (the interface after it becomes the data port).  A QMI request
+#     validates the guess; a port that answers nothing is given back to the
+#     serial driver.
+#
+# The driver ID added here matches every vendor-specific interface of the modem,
+# so it is removed again right after binding: left in place it would claim the
+# serial ports as QMI ports the next time the modem enumerates.
+
+. /lib/functions.sh
+. /usr/share/wwan/modem.sh
+
+OPTION=/sys/bus/usb/drivers/option
+QMI=/sys/bus/usb/drivers/qmi_wwan
+
+log() {
+	logger -t wwan-bind "$*"
+	echo "wwan-bind: $*"
+}
+
+# remove every copy of the wildcard ID: the kernel lists them in remove_id,
+# and one write removes one of them
+wwan_forget_id() {
+	local n
+	for n in 1 2 3 4 5 6; do
+		grep -q "^$vid $pid" "$QMI/remove_id" 2>/dev/null || return 0
+		echo "$vid $pid" > "$QMI/remove_id" 2>/dev/null
+	done
+}
+
+# driver of interface <n> of $devpath: "option", "qmi_wwan", "" if unbound
+driver_of() {
+	basename "$(readlink -f "$devpath/$DEV:1.$1/driver" 2>/dev/null)" 2>/dev/null
+}
+
+claimed_state() {
+	local n s=""
+	for n in $(ls -d "$devpath/$DEV":1.* 2>/dev/null | sed 's/.*\.//'); do
+		s="$s $n:$(driver_of "$n")"
+	done
+	echo "$s"
+}
+
+net_count() {
+	local i n=0
+	for i in /sys/class/net/*; do
+		case "$(readlink -f "$i/device" 2>/dev/null)/" in
+		"$devpath"/*) n=$((n + 1)) ;;
+		esac
+	done
+	echo "$n"
+}
+
+qmi_port() {
+	local w
+	for w in /sys/class/usbmisc/cdc-wdm*; do
+		[ -e "$w" ] || continue
+		case "$(readlink -f "$w/device" 2>/dev/null)/" in
+		"$devpath"/*)
+			[ "$(driver_of "$(basename "$(readlink -f "$w/device")" | sed 's/.*\.//')")" = qmi_wwan ] && { echo "/dev/$(basename "$w")"; return 0; }
+			;;
+		esac
+	done
+	return 1
+}
+
+# wait until the kernel's own drivers have had their chance
+wait_settled() {
+	local last="" cur i
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		sleep 1
+		cur="$(claimed_state)"
+		[ "$i" -ge 3 ] && [ "$cur" = "$last" ] && echo "$cur" | tr ' ' '\n' | grep -v ':$' | grep -q . && return 0
+		last="$cur"
+	done
+	return 1
+}
+
+bind_device() {
+	DEV="$1"
+	devpath=$(readlink -f "/sys/bus/usb/devices/$DEV")
+	local vid pid port cand next n has_vendor all_free was_option="" answer
+	[ -f "$devpath/idVendor" ] || return 1
+	[ "$2" != wait ] || wait_settled
+
+	vid=$(cat "$devpath/idVendor")
+	pid=$(cat "$devpath/idProduct")
+
+	# A wildcard ID left behind by an earlier run has claimed the serial ports
+	# as QMI ports: start over then.
+	if grep -q "^$vid $pid" "$QMI/remove_id" 2>/dev/null; then
+		log "$DEV ($vid:$pid) was claimed with a leftover ID, binding it anew"
+		for n in 1 2 3 4 5 6 7 8; do
+			echo "$DEV:1.$n" > "$QMI/unbind" 2>/dev/null
+		done
+		wwan_forget_id
+		for n in $(ls -d "$devpath/$DEV":1.* 2>/dev/null | sed 's/.*\.//'); do
+			echo "$DEV:1.$n" > /sys/bus/usb/drivers_probe
+		done
+		sleep 2
+	fi
+
+	port=$(qmi_port) && { log "$DEV ($vid:$pid) already has $port"; return 0; }
+	[ "$(net_count)" = 0 ] || { log "$DEV ($vid:$pid) has a network function, nothing to do"; return 0; }
+
+	# 1. serial ports for devices the kernel tables do not list at all
+	if [ -e "$OPTION/new_id" ]; then
+		has_vendor=0 all_free=1
+		for n in $(ls -d "$devpath/$DEV":1.* 2>/dev/null | sed 's/.*\.//'); do
+			[ "$(cat "$devpath/$DEV:1.$n/bInterfaceClass")" = ff ] || continue
+			has_vendor=1
+			[ -n "$(driver_of "$n")" ] && all_free=0
+		done
+		if [ "$has_vendor" = 1 ] && [ "$all_free" = 1 ]; then
+			log "$DEV ($vid:$pid) is unknown to the kernel, adding its serial ports to the option driver"
+			echo "$vid $pid ff" > "$OPTION/new_id"
+			sleep 2
+		fi
+	fi
+
+	# 2. QMI control port
+	cand=""
+	for n in $(ls -d "$devpath/$DEV":1.* 2>/dev/null | sed 's/.*\.//' | sort -n); do
+		[ "$(cat "$devpath/$DEV:1.$n/bInterfaceClass")" = ff ] || continue
+		[ "$(ls -d "$devpath/$DEV:1.$n"/ep_* 2>/dev/null | wc -l)" = 3 ] || continue
+		[ -d "$devpath/$DEV:1.$((n + 1))" ] || continue
+		cand="$n"
+	done
+	[ -n "$cand" ] || { log "$DEV ($vid:$pid) has no QMI candidate"; return 1; }
+	next=$((cand + 1))
+
+	for n in "$cand" "$next"; do
+		if [ "$(driver_of "$n")" = option ]; then
+			was_option="$was_option $n"
+			echo "$DEV:1.$n" > "$OPTION/unbind"
+		fi
+	done
+
+	echo "$vid $pid ff" > "$QMI/new_id" 2>/dev/null
+
+	port=""
+	for n in 1 2 3 4 5; do
+		sleep 1
+		port=$(qmi_port) && break
+		port=""
+	done
+
+	# back to the kernel's own matching for everything but the QMI port
+	wwan_forget_id
+	for n in $(ls -d "$QMI/$DEV":1.* 2>/dev/null | sed 's/.*\.//'); do
+		[ "$n" = "$cand" ] || echo "$DEV:1.$n" > "$QMI/unbind"
+	done
+	for n in $(ls -d "$devpath/$DEV":1.* 2>/dev/null | sed 's/.*\.//'); do
+		[ -z "$(driver_of "$n")" ] && echo "$DEV:1.$n" > /sys/bus/usb/drivers_probe
+	done
+
+	# Is the port really QMI?  Ask for a client ID of the network service.
+	# A modem that has just been powered on needs the better part of a minute
+	# before its services take requests; until then it answers with an error,
+	# which still shows that the port speaks QMI.  A port that answers
+	# nothing at all does not.  A modem that is busy with another program is
+	# not asked at all: the question is repeated a little later.
+	answer="" silent=0
+	if [ -n "$port" ]; then
+		start=$(cut -d. -f1 /proc/uptime)
+		while :; do
+			if modem_lock 10; then
+				answer=$(limited 8 uqmi -s -d "$port" -t 3000 --get-client-id nas 2>&1)
+				modem_unlock
+				case "$answer" in
+				[0-9]*) break ;;
+				*"Request timed out"*|"") silent=$((silent + 1)) ;;
+				*) silent=0 ;;
+				esac
+			fi
+			now=$(cut -d. -f1 /proc/uptime)
+			[ "$silent" -lt 4 ] && [ $((now - start)) -lt 60 ] || break
+			sleep 3
+		done
+	else
+		silent=4
+	fi
+
+	case "$answer" in
+	[0-9]*)
+		log "$DEV ($vid:$pid): QMI modem bound on interface $cand, control port $port"
+		;;
+	*)
+		if [ "$silent" -ge 4 ]; then
+			log "$DEV ($vid:$pid): interface $cand is not a QMI control port, restoring the serial driver"
+			[ -e "$QMI/$DEV:1.$cand" ] && echo "$DEV:1.$cand" > "$QMI/unbind"
+			for n in $was_option; do
+				[ -z "$(driver_of "$n")" ] && echo "$DEV:1.$n" > "$OPTION/bind"
+			done
+			return 1
+		fi
+		# left bound: the connection attempts repeat until the modem is up
+		log "$DEV ($vid:$pid): modem on $port is still starting"
+		;;
+	esac
+	[ -x /usr/sbin/wwan-up ] && /usr/sbin/wwan-up
+	return 0
+}
+
+# one binder at a time; the hotplug and boot paths may overlap
+LOCK=/var/run/wwan-bind.lock
+unlock() { rmdir "$LOCK" 2>/dev/null; }
+trap unlock EXIT
+tries=0
+until mkdir "$LOCK" 2>/dev/null; do
+	tries=$((tries + 1))
+	[ "$tries" -gt 30 ] && exit 1
+	# a lock older than a minute belongs to a binder that died
+	[ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$LOCK" 2>/dev/null
+	sleep 1
+done
+
+case "$1" in
+all)
+	for d in /sys/bus/usb/devices/*; do
+		DEVNAME=$(basename "$d")
+		case "$DEVNAME" in
+		[0-9]*-[0-9]*) bind_device "$DEVNAME" ;;
+		esac
+	done
+	[ -x /usr/sbin/wwan-up ] && /usr/sbin/wwan-up
+	;;
+"") echo "Usage: $0 all | <usb device> [wait]" >&2; exit 2 ;;
+*) bind_device "$@" ;;
+esac

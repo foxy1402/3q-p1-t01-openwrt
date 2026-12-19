@@ -1,0 +1,82 @@
+#!/bin/sh
+# Print the IMSI (identity) of the SIM in the modem, or nothing when there is none.
+# Usage: wwan-imsi [<control device> [<driver>]]
+#
+# The first digits of the IMSI are the country and network code of the SIM's
+# operator.  Do not log the full value.
+
+. /usr/share/wwan/modem.sh
+
+imsi=""
+
+# one query at a time: two readers on the same AT port would split the answer
+LOCK=/var/run/wwan-imsi.lock
+tries=0
+until mkdir "$LOCK" 2>/dev/null; do
+	tries=$((tries + 1))
+	[ "$tries" -gt 9 ] && exit 1
+	# a lock older than a minute belongs to a query that died
+	[ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$LOCK" 2>/dev/null
+	sleep 1
+done
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+# ask every AT port of the modem at once: a port that stays silent must not
+# delay the ones that answer
+from_ttys() {
+	local dir tty pids="" p out
+	[ -d "$1" ] || return 1
+	dir=$(mktemp -d /tmp/wwan-imsi.XXXXXX) || return 1
+	for tty in $(ls -d "$1"/"$(basename "$1")":1.*/ttyUSB* 2>/dev/null | sed 's/.*\///' | sort); do
+		( /usr/bin/wwan-at "/dev/$tty" 'AT+CIMI' 2>/dev/null | tr -d '\r' | grep -E '^[0-9]{14,15}$' | head -n 1 > "$dir/$tty" ) &
+		pids="$pids $!"
+	done
+	[ -n "$pids" ] || { rmdir "$dir"; return 1; }
+	for p in $pids; do wait "$p"; done
+	for tty in $(ls "$dir"); do
+		out=$(cat "$dir/$tty")
+		[ -n "$out" ] && [ -z "$imsi" ] && imsi="$out"
+	done
+	rm -f "$dir"/*
+	rmdir "$dir"
+	[ -n "$imsi" ]
+}
+
+from_tty() {
+	local out
+	out=$(/usr/bin/wwan-at "$1" 'AT+CIMI' 2>/dev/null | tr -d '\r' | grep -E '^[0-9]{14,15}$' | head -n 1)
+	[ -n "$out" ] && imsi="$out"
+}
+
+case "$1" in
+/dev/cdc-wdm*)
+	# one query, with a time limit: some modems refuse it, others do not answer
+	# (when the modem is busy with another program, the AT ports below still
+	# answer)
+	case "$2" in
+	qmi_wwan)
+		if modem_lock 2; then
+			imsi=$(limited 5 uqmi -s -d "$1" -t 2000 --get-imsi 2>/dev/null | tr -d '"' | grep -E '^[0-9]{14,15}$')
+			modem_unlock
+		fi ;;
+	cdc_mbim)
+		if modem_lock 2; then
+			imsi=$(limited 10 umbim -n -d "$1" subscriber 2>/dev/null | sed -n 's/^ *subscriberid: //p' | tr -d '\r' | grep -E '^[0-9]{14,15}$')
+			modem_unlock
+		fi ;;
+	esac
+	# some modems refuse the QMI/MBIM query; ask their AT ports instead
+	[ -n "$imsi" ] || from_ttys "$(dirname "$(readlink -f "/sys/class/usbmisc/$(basename "$1")/device")")"
+	;;
+/dev/tty*)
+	case "$2" in
+	qmi_wwan|cdc_mbim) from_tty "$1" ;;
+	*) from_ttys "$(dirname "$(readlink -f "/sys/class/tty/$(basename "$1")/device")")" ;;
+	esac
+	;;
+esac
+
+case "$imsi" in
+[0-9][0-9][0-9]*) echo "$imsi" ;;
+*) exit 1 ;;
+esac

@@ -1,0 +1,16 @@
+#!/bin/sh
+# A modem control port appeared: start the cellular interfaces once the binder
+# has finished with the modem (see the net hotplug script).
+[ "$ACTION" = add ] || exit 0
+case "$DEVNAME" in
+cdc-wdm*)
+	(
+		tries=0
+		while [ -d /var/run/wwan-bind.lock ] && [ "$tries" -lt 80 ]; do
+			tries=$((tries + 1))
+			sleep 1
+		done
+		/usr/sbin/wwan-up "/dev/$DEVNAME"
+	) &
+	;;
+esac

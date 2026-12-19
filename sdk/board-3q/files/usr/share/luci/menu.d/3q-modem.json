@@ -1,0 +1,13 @@
+{
+	"admin/status/modem": {
+		"title": "Modem",
+		"order": 2,
+		"action": {
+			"type": "view",
+			"path": "p1t01/modem"
+		},
+		"depends": {
+			"acl": [ "luci-mod-status-modem" ]
+		}
+	}
+}

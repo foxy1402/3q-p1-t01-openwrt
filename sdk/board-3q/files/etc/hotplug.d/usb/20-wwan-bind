@@ -1,0 +1,29 @@
+#!/bin/sh
+# Let the binder handle modems the kernel does not know (see /usr/sbin/wwan-bind).
+# Another SIM may be in the modem now, so the operator found earlier is forgotten.
+#
+# A modem that is plugged in, or that enumerates again, announces itself
+# through its interfaces as well as through the device itself.  Those events
+# arrive one after another, so they share one binder.
+
+case "$DEVTYPE" in
+# this is the root hub or the modem as a whole, not one of its functions
+usb_device) rm -f /tmp/wwan-operator; exit 0 ;;
+usb_interface)
+	# only the functions that can carry a modem (vendor-specific class)
+	[ "$(cat "/sys$DEVPATH/bInterfaceClass" 2>/dev/null)" = ff ] || exit 0
+	;;
+*) exit 0 ;;
+esac
+[ "$ACTION" = add ] && [ -x /usr/sbin/wwan-bind ] || exit 0
+
+dev=$(basename "$DEVPATH")
+dev=${dev%%:*}
+tag=/var/run/wwan-bind-$dev
+# a tag left by a binder that was killed is a minute old
+[ -n "$(find "$tag" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$tag" 2>/dev/null
+mkdir "$tag" 2>/dev/null || exit 0
+
+# in the background: the binder waits for the kernel's own drivers first
+( trap 'rmdir "$tag" 2>/dev/null' EXIT
+  /usr/sbin/wwan-bind "$dev" wait >/dev/null 2>&1 ) &

@@ -1,0 +1,10 @@
+{
+	"luci-mod-status-modem": {
+		"description": "Grant access to the cellular modem status",
+		"read": {
+			"ubus": {
+				"wwan": [ "status" ]
+			}
+		}
+	}
+}

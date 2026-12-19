@@ -1,0 +1,8 @@
+# Internet LED, connectivity check and wired-to-cellular switch-over (wan-watch).
+config main 'main'
+	option enabled '1'
+	option interval '5'
+	# 0 never sends traffic over the cellular connection
+	# option failover '1'
+	# addresses pinged through each uplink; the default is 1.1.1.1 and 8.8.8.8
+	# option targets '1.1.1.1 8.8.8.8'

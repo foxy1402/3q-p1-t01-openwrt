@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# Bind drivers to the built-in modem.  Hotplug handles modems that appear later;
+# the delayed second pass catches a modem that was ready before netifd.
+# Both passes run in the background so that booting is not held up.
+
+START=21
+STOP=89
+
+start() {
+	( /usr/sbin/wwan-bind all >/dev/null 2>&1 ) &
+	( sleep 45; /usr/sbin/wwan-bind all >/dev/null 2>&1 ) &
+}

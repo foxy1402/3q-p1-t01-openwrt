@@ -1,0 +1,38 @@
+#!/bin/sh
+# OpenWrt's first-boot configuration has the radio switched off.  Switch it on
+# together with a network of its own: a name that tells the router apart from
+# its neighbours and a WPA2 key, so that the router works out of the box and
+# never broadcasts an open network.
+# Only the first boot after installation or a reset is configured.  Later
+# boots, after an upgrade with settings kept or a restored backup, leave the
+# wireless network as it is.
+
+# dropbear creates its host keys after the defaults have run, so they only
+# exist when this is not the first boot
+first_boot=1
+for key in /etc/dropbear/dropbear_*host_key; do
+	[ -e "$key" ] && first_boot=0
+done
+[ "$first_boot" = 1 ] || exit 0
+[ -s /etc/config/wireless ] || exit 0
+
+# the last four digits of the router's address tell neighbouring routers apart
+suffix=$(sed 's/.*:\(..:..\)$/\1/' /sys/class/net/eth0/address 2>/dev/null | tr -d : | tr 'abcdef' 'ABCDEF')
+ssid="3Q-P1-T01${suffix:+-$suffix}"
+key=$(tr -dc '0-9A-F' < /dev/urandom | head -c 12)
+
+for cfg in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+	[ "$(uci -q get wireless.$cfg.ssid)" = OpenWrt ] || continue
+	[ "$(uci -q get wireless.$cfg.encryption)" = none ] || continue
+	dev=$(uci -q get "wireless.$cfg.device")
+
+	uci -q batch <<-EOF
+		set wireless.$cfg.ssid='$ssid'
+		set wireless.$cfg.encryption='psk2'
+		set wireless.$cfg.key='$key'
+		${dev:+set wireless.$dev.disabled='0'}
+		commit wireless
+	EOF
+done
+
+exit 0

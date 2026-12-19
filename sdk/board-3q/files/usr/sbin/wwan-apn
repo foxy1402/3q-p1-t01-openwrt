@@ -1,0 +1,24 @@
+#!/bin/sh
+# Print the internet APN for the SIM that is in the modem.
+# Usage: wwan-apn [<control device> [<driver>]]
+#
+# The IMSI (SIM identity) starts with the country and network code of the home
+# operator; /usr/share/wwan/apn.list maps that to the operator's internet APN.
+# Nothing is printed when the SIM is locked, missing or not in the list.
+
+APN_LIST=/usr/share/wwan/apn.list
+
+imsi="$WWAN_IMSI"
+[ -n "$imsi" ] || imsi=$(/usr/sbin/wwan-imsi "$@")
+
+case "$imsi" in
+[0-9][0-9][0-9][0-9][0-9]*) ;;
+*) exit 1 ;;
+esac
+
+# Try the six-digit key first: a network code is three digits where it exists.
+for key in "${imsi:0:6}" "${imsi:0:5}"; do
+	apn=$(awk -F'\t' -v k="$key" '$1 == k { print $2; exit }' "$APN_LIST")
+	[ -n "$apn" ] && { echo "$apn"; exit 0; }
+done
+exit 1

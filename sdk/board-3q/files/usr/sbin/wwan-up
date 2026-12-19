@@ -1,0 +1,39 @@
+#!/bin/sh
+# Start the cellular interfaces when a modem appears.
+# Usage: wwan-up [<control device>]
+#
+# netifd gives up on an interface whose modem was not ready ("NO_DEVICE") and
+# only tries again when it is explicitly started, so this is called whenever a
+# modem port or network interface shows up.
+
+. /lib/functions.sh
+
+# a modem announces itself with several events in a row; one start is enough
+now=$(cut -d. -f1 /proc/uptime)
+last=$(cat /tmp/wwan-up.at 2>/dev/null)
+if [ -n "$last" ] && [ $((now - last)) -lt 8 ]; then
+	exit 0
+fi
+echo "$now" > /tmp/wwan-up.at
+
+start_iface() {
+	local cfg="$1" proto device state
+	config_get proto "$cfg" proto
+	config_get device "$cfg" device
+	case "$proto" in
+	wwan) ;;
+	qmi|mbim) [ -z "$device" ] || [ "$device" = "$port" ] || return 0 ;;
+	*) return 0 ;;
+	esac
+	state=$(ubus call network.interface."$cfg" status 2>/dev/null | jsonfilter -e '@.up' -e '@.pending' 2>/dev/null | tr -d '\n ')
+	case "$state" in
+	*true*) return 0 ;;
+	esac
+	logger -t wwan-up "starting interface $cfg (${port:-modem} is ready)"
+	rm -f "/tmp/wwan-retry.$cfg"	# a modem that just appeared starts without a pause
+	ifup "$cfg"
+}
+
+port="$1"
+config_load network
+config_foreach start_iface interface

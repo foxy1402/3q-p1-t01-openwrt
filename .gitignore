@@ -16,6 +16,7 @@
 !/sdk/board-3q/
 /sdk/board-3q/*
 !/sdk/board-3q/ar9341_3q_p1-t01.dts
+!/sdk/board-3q/gen_apn_list.py
 !/sdk/board-3q/gen_patches.py
 !/sdk/board-3q/make_install_chunks.py
 !/sdk/board-3q/files/

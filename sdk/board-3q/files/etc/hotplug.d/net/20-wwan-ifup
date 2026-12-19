@@ -1,0 +1,18 @@
+#!/bin/sh
+# A modem network interface appeared: start the cellular interfaces once the
+# binder has finished with the modem.  While it is binding or checking the
+# control port it is talking to the modem itself (and it starts the interfaces
+# when it is done); two programs asking at once can stop the modem answering.
+[ "$ACTION" = add ] || exit 0
+case "$INTERFACE" in
+wwan*|usb*)
+	(
+		tries=0
+		while [ -d /var/run/wwan-bind.lock ] && [ "$tries" -lt 80 ]; do
+			tries=$((tries + 1))
+			sleep 1
+		done
+		/usr/sbin/wwan-up
+	) &
+	;;
+esac

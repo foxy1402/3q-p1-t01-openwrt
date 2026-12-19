@@ -1,0 +1,41 @@
+#!/bin/sh
+# First-boot defaults for the cellular uplink: a "wwan" interface that works on
+# its own (APN taken from the SIM), in the WAN zone, used after a wired uplink.
+
+[ -n "$(uci -q get network.wwan)" ] || {
+	zone=$(uci show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p")
+	[ -n "$zone" ] || exit 0
+	uci -q batch <<-EOF
+		set network.wwan=interface
+		set network.wwan.proto='wwan'
+		set network.wwan.apn='auto'
+		set network.wwan.pdptype='ip'
+		set network.wwan.metric='50'
+		add_list firewall.$zone.network='wwan'
+		commit network
+		commit firewall
+	EOF
+}
+
+# The wired uplink keeps a metric of its own (10): the watchdog's switch-over
+# route over the cellular connection (metric 5) is preferred while the wired
+# uplink has no internet, and the cellular interface's own route (metric 50)
+# stays the last choice.
+if [ "$(uci -q get network.wan)" = interface ] && [ -z "$(uci -q get network.wan.metric)" ]; then
+	uci set network.wan.metric='10'
+	uci commit network
+fi
+
+# forward established flows without the firewall seeing every packet
+if [ -z "$(uci -q get firewall.@defaults[0].flow_offloading)" ]; then
+	uci set firewall.@defaults[0].flow_offloading='1'
+	uci commit firewall
+fi
+
+# name the router after its model unless it was renamed
+if [ "$(uci -q get system.@system[0].hostname)" = OpenWrt ]; then
+	uci set system.@system[0].hostname='3Q-P1-T01'
+	uci commit system
+fi
+
+exit 0

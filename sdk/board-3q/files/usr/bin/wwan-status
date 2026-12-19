@@ -1,0 +1,314 @@
+#!/bin/sh
+# State of the cellular modem, in plain words.
+# Usage: wwan-status [--json]
+
+. /usr/share/libubox/jshn.sh
+. /usr/share/wwan/modem.sh
+
+bars_rsrp() {
+	if [ "$1" -ge -80 ]; then echo 4; elif [ "$1" -ge -90 ]; then echo 3
+	elif [ "$1" -ge -100 ]; then echo 2; elif [ "$1" -ge -110 ]; then echo 1; else echo 0; fi
+}
+
+bars_rssi() {
+	if [ "$1" -ge -70 ]; then echo 4; elif [ "$1" -ge -85 ]; then echo 3
+	elif [ "$1" -ge -95 ]; then echo 2; elif [ "$1" -ge -105 ]; then echo 1; else echo 0; fi
+}
+
+# signal as an index 0..31 (MBIM and AT+CSQ)
+bars_index() {
+	if [ "$1" -ge 20 ]; then echo 4; elif [ "$1" -ge 12 ]; then echo 3
+	elif [ "$1" -ge 6 ]; then echo 2; elif [ "$1" -ge 1 ]; then echo 1; else echo 0; fi
+}
+
+# ---- find the modem ---------------------------------------------------------
+control="" driver="" netdev="" usbdev="" usbif=""
+for w in /sys/class/usbmisc/cdc-wdm*; do
+	[ -e "$w" ] || continue
+	usbif=$(readlink -f "$w/device")
+	driver=$(basename "$(readlink -f "$usbif/driver")")
+	case "$driver" in
+	qmi_wwan|cdc_mbim) ;;
+	*) usbif=""; continue ;;
+	esac
+	control="/dev/$(basename "$w")"
+	usbdev=$(basename "$(dirname "$usbif")")
+	netdev=$(ls "$usbif/net" 2>/dev/null | head -n 1)
+	break
+done
+if [ -z "$control" ]; then
+	# modems without a QMI/MBIM port: NCM, ECM or RNDIS, with AT ports
+	for n in /sys/class/net/*; do
+		[ -e "$n/device" ] || continue
+		usbif=$(readlink -f "$n/device")
+		d=$(basename "$(readlink -f "$usbif/driver")")
+		case "$d" in
+		cdc_ether|cdc_ncm|huawei_cdc_ncm|rndis_host) ;;
+		*) continue ;;
+		esac
+		netdev=$(basename "$n")
+		driver="$d"
+		usbdev=$(basename "$(dirname "$usbif")")
+		tty=$(ls -d "$(dirname "$usbif")"/*/ttyUSB* 2>/dev/null | head -n 1)
+		[ -n "$tty" ] && control="/dev/$(basename "$tty")"
+		break
+	done
+fi
+
+found=0
+model=""
+if [ -n "$usbdev" ]; then
+	found=1
+	vid=$(cat "/sys/bus/usb/devices/$usbdev/idVendor")
+	pid=$(cat "/sys/bus/usb/devices/$usbdev/idProduct")
+	manufacturer=$(cat "/sys/bus/usb/devices/$usbdev/manufacturer" 2>/dev/null | tr -d '\n')
+	product=$(cat "/sys/bus/usb/devices/$usbdev/product" 2>/dev/null | tr -d '\n')
+	case "$vid:$pid" in
+	1c9e:9b05) model="Longsung U8300" ;;	# the modem built into the 3Q P1-T01
+	*)
+		if [ -n "$product" ] && [ "$product" != "$manufacturer" ]; then
+			model="$manufacturer $product"
+		else
+			model="${manufacturer:-$product}"
+		fi
+		;;
+	esac
+	model="${model# } ($vid:$pid)"
+fi
+
+# ---- SIM and network --------------------------------------------------------
+sim=unknown reg=unknown mcc="" mnc="" tech="" signal="" level="" bars=0 busy=0
+busyfile=/tmp/wwan-status.$$
+
+if [ -n "$control" ]; then
+	# one query at a time, with a time limit, and only when the connection
+	# attempt leaves the modem alone just now (see modem.sh)
+	qmi() {
+		local rc
+		# once the modem turned out busy, there is no point in waiting for it again
+		[ -e "$busyfile" ] && return 124
+		modem_lock 3 || { touch "$busyfile"; return 124; }
+		limited 5 uqmi -s -d "$control" "$@" 2>/dev/null
+		rc=$?
+		modem_unlock
+		return "$rc"
+	}
+	mbim() {
+		local rc
+		modem_lock 3 || { touch "$busyfile"; return 124; }
+		limited 10 umbim -n -d "$control" "$@"
+		rc=$?
+		modem_unlock
+		return "$rc"
+	}
+	case "$driver" in
+	qmi_wwan)
+		pin=$(qmi -t 2000 --get-pin-status | jsonfilter 2>/dev/null -e '@.pin1_status')
+		uim=$(qmi -t 2000 --uim-get-sim-state)
+		card=$(echo "$uim" | jsonfilter 2>/dev/null -e '@.card_application_state')
+		[ -n "$pin" ] || pin=$(echo "$uim" | jsonfilter 2>/dev/null -e '@.pin1_status')
+		# a modem that did not answer will not answer twice more either
+		if [ -n "$uim" ] || [ -n "$pin" ]; then
+			net=$(qmi -t 2000 --get-serving-system)
+			mcc=$(echo "$net" | jsonfilter 2>/dev/null -e '@.mcc')
+			mnc=$(echo "$net" | jsonfilter 2>/dev/null -e '@.mnc')
+			case "$(echo "$net" | jsonfilter 2>/dev/null -e '@.registration')" in
+			registered) reg=registered ;;
+			searching) reg=searching ;;
+			registration_denied) reg=denied ;;
+			*) reg=none ;;
+			esac
+			[ "$(echo "$net" | jsonfilter 2>/dev/null -e '@.roaming_status')" = roaming ] && reg=roaming
+			sig=$(qmi -t 2000 --get-signal-info)
+			# a value outside -200..-30 means "not measured"
+			case "$(echo "$sig" | jsonfilter 2>/dev/null -e '@.type')" in
+			lte) tech="4G (LTE)"; unit=RSRP; level=$(echo "$sig" | jsonfilter 2>/dev/null -e '@.rsrp') ;;
+			5gnr) tech=5G; unit=RSRP; level=$(echo "$sig" | jsonfilter 2>/dev/null -e '@.rsrp') ;;
+			umts|wcdma) tech="3G (UMTS)"; unit=RSSI; level=$(echo "$sig" | jsonfilter 2>/dev/null -e '@.rssi') ;;
+			gsm) tech="2G (GSM)"; unit=RSSI; level=$(echo "$sig" | jsonfilter 2>/dev/null -e '@.rssi') ;;
+			esac
+			case "$level" in ''|*[!0-9-]*) level="" ;; esac
+			if [ -n "$level" ] && { [ "$level" -le -200 ] || [ "$level" -ge -30 ]; }; then level=""; fi
+		fi
+		;;
+	cdc_mbim)
+		card=$(mbim subscriber 2>/dev/null | sed -n 's/^ *readystate: [0-9A-F]* - //p' | tr -d '\r')
+		pin=$(mbim pinstate 2>&1 | tr -d '\r')
+		net=$(mbim registration 2>/dev/null | tr -d '\r')
+		provider=$(echo "$net" | sed -n 's/^ *provider_id: //p')
+		[ -n "$provider" ] && { mcc="${provider:0:3}"; mnc="${provider:3}"; }
+		case "$(echo "$net" | sed -n 's/^ *registerstate: [0-9A-F]* - //p')" in
+		home) reg=registered ;;
+		roaming|partner) reg=roaming ;;
+		searching) reg=searching ;;
+		denied) reg=denied ;;
+		*) reg=none ;;
+		esac
+		index=$(mbim home 2>/dev/null | sed -n 's/^ *rssi: //p' | tr -d '\r')
+		case "$index" in
+		''|*[!0-9A-Fa-f]*) index=0 ;;
+		*) index=$((0x$index)) ;;
+		esac
+		bars=$(bars_index "$index")
+		[ "$bars" -gt 0 ] && signal="$(( -113 + 2 * index )) dBm RSSI"
+		;;
+	*)
+		pin=$(/usr/bin/wwan-at "$control" 'AT+CPIN?' 2>/dev/null | sed -n 's/^+CPIN: //p' | tr -d '\r')
+		card=""
+		index=$(/usr/bin/wwan-at "$control" 'AT+CSQ' 2>/dev/null | sed -n 's/^+CSQ: \([0-9]*\),.*/\1/p' | tr -d '\r')
+		case "$index" in
+		''|99|*[!0-9]*) index=0 ;;
+		*) signal="$(( -113 + 2 * index )) dBm RSSI" ;;
+		esac
+		bars=$(bars_index "$index")
+		case "$(/usr/bin/wwan-at "$control" 'AT+CEREG?' 2>/dev/null | tr -d '\r')" in
+		*",1" | *",5") reg=registered ;;
+		*",2") reg=searching ;;
+		*",3") reg=denied ;;
+		*) reg=none ;;
+		esac
+		;;
+	esac
+
+	if [ -n "$level" ]; then
+		signal="$level dBm $unit"
+		if [ "$unit" = RSRP ]; then bars=$(bars_rsrp "$level"); else bars=$(bars_rssi "$level"); fi
+	fi
+
+	case "$pin$card" in
+	*not_initialized*|*NOT_INITIALIZED*|*unknown*) ;;
+	*blocked*|*puk*|*"SIM PUK"*) sim=puk ;;
+	*not_verified*|*enabled|*pin_required*|*"SIM PIN"*|*"required pin"*) sim=pin ;;
+	*absent*|*not-inserted*|*Not\ inserted*|*bad-sim*|*"Bad SIM"*|*illegal*) sim=absent ;;
+	*verified*|*disabled*|*unblocked*|*ready*|*READY_STATE_INITIALIZED*|*" - initialized"*|*"Ready"*|*Unlocked*) sim=ready ;;
+	esac
+fi
+[ -e "$busyfile" ] && { busy=1; rm -f "$busyfile"; }
+
+# The network code of the SIM's operator, for the APN, when the modem is not on
+# a network.  Only the code is kept in /tmp, never the whole SIM identity.
+CACHE=/tmp/wwan-operator
+if [ "$sim" != puk ] && [ "$sim" != pin ] && [ -z "$mcc" ] && [ "$busy" = 0 ]; then
+	op=$(cat "$CACHE" 2>/dev/null)
+	case "$op" in
+	[0-9]*-[0-9]*) ;;
+	*)
+		op=""
+		imsi=$(/usr/sbin/wwan-imsi "$control" "$driver")
+		case "$imsi" in
+		[0-9]*)
+			mnc="${imsi:3:2}"
+			[ -n "$(awk -F'\t' -v k="${imsi:0:6}" '$1 == k' /usr/share/wwan/apn.list)" ] && mnc="${imsi:3:3}"
+			op="${imsi:0:3}-$mnc"
+			echo "$op" > "$CACHE"
+			;;
+		esac
+		;;
+	esac
+	[ -n "$op" ] && { mcc="${op%-*}"; mnc="${op#*-}"; }
+	[ "$sim" = unknown ] && [ -n "$op" ] && sim=ready
+fi
+
+# ---- the connection ---------------------------------------------------------
+cellular() {
+	case "$(uci -q get "network.$1.proto")" in
+	wwan|qmi|mbim|ncm|3g|directip) return 0 ;;
+	esac
+	return 1
+}
+iface=""
+[ "$(uci -q get network.wwan)" = wwan ] && cellular wwan && iface=wwan
+[ -n "$iface" ] || for cfg in $(uci -q show network | sed -nE "s/^network\.([^.]+)\.proto='[^']*'$/\1/p"); do
+	cellular "$cfg" && { iface="$cfg"; break; }
+done
+
+up=false upnum=0 address="" apn="" apn_auto=false
+if [ -n "$iface" ]; then
+	state=$(ubus call network.interface."$iface" status 2>/dev/null)
+	address=$(echo "$state" | jsonfilter 2>/dev/null -e "@[\"ipv4-address\"][0].address")
+	apn=$(uci -q get "network.$iface.apn")
+	if [ "$(echo "$state" | jsonfilter 2>/dev/null -e '@.up')" = true ]; then
+		up=true upnum=1
+	fi
+	case "$(uci -q get "network.$iface.proto"):$apn" in
+	wwan:auto|wwan:"")
+		apn_auto=true
+		apn=$(WWAN_IMSI="$mcc$mnc" /usr/sbin/wwan-apn)
+		;;
+	esac
+elif [ -n "$mcc" ]; then
+	# the APN that the default interface would use for this SIM
+	apn_auto=true
+	apn=$(WWAN_IMSI="$mcc$mnc" /usr/sbin/wwan-apn)
+fi
+
+# ---- plain words ------------------------------------------------------------
+if [ "$found" = 0 ]; then
+	hint="No cellular modem was detected."
+elif [ "$busy" = 1 ] && [ "$sim" = unknown ]; then
+	hint="The modem is busy setting up a connection. Its details show here in a moment."
+elif [ "$sim" = absent ]; then
+	hint="No usable SIM card was detected. Insert a SIM, then restart the router."
+elif [ "$sim" = puk ]; then
+	hint="The SIM is blocked and needs its PUK code. Enter the PUK with the SIM in a phone."
+elif [ "$sim" = pin ]; then
+	hint="The SIM needs its PIN. Enter it in the settings of the cellular interface${iface:+ ($iface)}."
+else
+	case "$reg" in
+	denied) hint="The network refuses this SIM." ;;
+	registered|roaming)
+		if [ "$up" = true ]; then hint="Connected."; else hint="Registered on the network, but no data connection yet."; fi
+		;;
+	*) hint="The SIM works, but the modem finds no network. There may be no coverage, or the modem does not support this country's bands." ;;
+	esac
+	[ -n "$iface" ] || hint="$hint No cellular interface is configured: add one under Network, Interfaces, with the protocol \"Cellular modem\"."
+fi
+
+if [ "$1" = --json ]; then
+	json_init
+	json_add_boolean found "$found"
+	json_add_string model "$model"
+	json_add_string driver "$driver"
+	json_add_string netdev "$netdev"
+	json_add_string control "$control"
+	json_add_string sim "$sim"
+	json_add_string operator "${mcc:+$mcc-$mnc}"
+	json_add_string registration "$reg"
+	json_add_string technology "$tech"
+	json_add_string signal "$signal"
+	json_add_int bars "$bars"
+	json_add_string interface "$iface"
+	json_add_boolean up "$upnum"
+	json_add_string address "$address"
+	json_add_string apn "$apn"
+	json_add_boolean apn_auto "$(if [ "$apn_auto" = true ]; then echo 1; else echo 0; fi)"
+	json_add_string hint "$hint"
+	json_dump
+	exit 0
+fi
+
+case "$sim" in
+ready) sim=ready ;;
+absent) sim="not inserted" ;;
+pin) sim="PIN required" ;;
+puk) sim="PUK required" ;;
+esac
+case "$reg" in
+registered) reg=registered ;;
+roaming) reg="registered, roaming" ;;
+searching) reg=searching ;;
+denied) reg="refused by the network" ;;
+none) reg="not registered" ;;
+esac
+if [ "$up" = true ]; then up=connected; else up="not connected"; fi
+if [ "$busy" = 1 ]; then
+	[ "$sim" = unknown ] && sim="busy, connecting"
+	[ "$reg" = unknown ] && reg="busy, connecting"
+fi
+
+echo "Modem:     ${model:-none found}${netdev:+, $driver on $netdev, control port $control}"
+echo "SIM:       $sim${mcc:+ (operator $mcc-$mnc)}"
+echo "Network:   $reg${tech:+, $tech}${signal:+, $signal}, signal $bars/4"
+echo "APN:       ${apn:-none}${apn_auto:+, chosen automatically from the SIM}"
+echo "Interface: ${iface:-none configured}, $up${address:+, address $address}"
+echo "Status:    $hint"
