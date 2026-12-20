@@ -71,6 +71,14 @@ each piece works.
 
 ---
 
+## What's new in v1.3.3 (final)
+
+One-line fix: `uplinks.js` shipped mode 0660 in v1.3.1/v1.3.2, so
+uhttpd returned 403 and Network, Failover & jacks never loaded.
+Mode fixed and the build now normalizes web-file permissions
+(`chmod -R a+rX www usr/share`) so umask cannot reintroduce it.
+Verified live: page loads, apply/pin still work. No other change.
+
 ## What's new in v1.3.2 (final)
 
 Micro-fix from the v1.3.1 re-audit (0 Critical; the two new Majors
@@ -264,15 +272,15 @@ The sysupgrade image is **not** a standalone first-install image: it relies on
 the OpenWrt loader already being present at `0x580000`. Use the four install
 chunks for a first install or recovery.
 
-### v1.3.2 checksums
+### v1.3.3 checksums
 
 | File | SHA256 |
 |---|---|
-| `openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin` | `60cd219661d948a464d42d5512ee0c375051e672f5ebb28c0114bc017703008e` |
-| `openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin` | `65aa7da594ee1a09ed542227ab632d1225e5daa0a4be5ef9bb7e6a19751c1790` |
-| `fwconcat0.bin` | `a7c0dd502493253da9a0d0854fd433ded401f72b0020e44ac9de0e8f167a392e` |
+| `openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin` | `9d57ddc386793dfd3dc4a4bde7fae4052240bbd2b9c7ab05df7bfb0e66097151` |
+| `openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin` | `bf7d8a289b9c89c067e30d76b45dbf8b2cbd5126fc711b2ade7a2d16e51ed875` |
+| `fwconcat0.bin` | `dddbbc0288823d1d98b560a987ea696d2032bca95040fcb21ee41fa2ec3ea592` |
 | `fwconcat1.bin` | `c82daeab8a91fdc1f79a0dba7be6072ba958cceb97b093df42ecdf4d1adb4713` |
-| `fwconcat2.bin` | `8386bf357d4abb98eaceada4a94cfaa5646f0274067328870bf52b33fc80ae1d` |
+| `fwconcat2.bin` | `f07eaf7f045b1695d0ef8dde929a40445ebf8c459f3f4ece8feff0a2e4a10273` |
 | `loader.bin` | `d7b01bd8893a78f1dd3969fa0b0606dfcd938945714cacb114b2f45843c56e7a` |
 
 Verify a download with:
@@ -931,7 +939,10 @@ Build outline:
 4. Copy the contents of `sdk/board-3q/files/` into the OpenWrt `files/`
    overlay, keeping the file modes: scripts in `etc/init.d`, `etc/uci-defaults`,
    `etc/hotplug.d/*`, `lib/netifd/proto`, `usr/bin` and `usr/sbin` must be
-   executable (`chmod 755`); the rest stay `644`. In the build tree
+   executable (`chmod 755`); the rest stay `644`. Web files under
+   `www/` and `usr/share/` must be world-readable or uhttpd returns
+   403 (v1.3.2 shipped `uplinks.js` 0660): run
+   `chmod -R a+rX files/www files/usr/share` in the build tree. In the build tree
    (`/work/owrt/files`) the overlay is merged into the root filesystem, so
    `lib/netifd/proto/wwan.sh` replaces the stock WWAN protocol script.
 5. Configure the target with the shipped release configuration, which
