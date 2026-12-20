@@ -5,18 +5,43 @@
 # The image has no terminal-emulation tool, so this talks to the port with the
 # kernel's default line settings: the modem's CR line endings arrive as newlines
 # and the port echoes the command back.
+#
+# AT traffic takes the same turn on the modem as QMI/MBIM queries (see
+# modem.sh): the built-in modem wedges when two programs talk to it at once,
+# and LuCI polls the status every few seconds.  A caller that already holds
+# the turn exports WWAN_MODEM_LOCK_HELD=1 and is not made to wait for itself.
 
 [ -c "$1" ] && [ -n "$2" ] || exit 2
+
+. /usr/share/wwan/modem.sh
+
+locked=0
+if [ "$WWAN_MODEM_LOCK_HELD" != 1 ]; then
+	modem_lock 5 || exit 1
+	locked=1
+	trap 'modem_unlock' EXIT
+fi
 
 exec 3<>"$1" || exit 1
 printf '%s\r' "$2" >&3
 
+# WWAN_AT_QUIET: silent seconds before giving up (probing uses 2).
+# WWAN_AT_TOTAL: absolute deadline (default 15 s).  A modem streaming
+# unsolicited result codes resets the quiet counter forever; without a
+# total limit it would hold the modem lock until the lock is age-stolen
+# and two programs talk to the modem at once.
 quiet=0
-while [ "$quiet" -lt 4 ]; do
+rc=1
+start=$(date +%s)
+while [ "$quiet" -lt "${WWAN_AT_QUIET:-4}" ]; do
+	if [ $(( $(date +%s) - start )) -ge "${WWAN_AT_TOTAL:-15}" ]; then
+		break
+	fi
 	if IFS= read -t 1 -r line <&3; then
 		quiet=0
 		case "$line" in
-			OK|ERROR|*ERROR|*+CME\ ERROR*|*+CMS\ ERROR*) break ;;
+			OK) rc=0; break ;;
+			ERROR|*ERROR|*+CME\ ERROR*|*+CMS\ ERROR*) break ;;
 			?*) echo "$line" ;;
 		esac
 	else
@@ -24,3 +49,6 @@ while [ "$quiet" -lt 4 ]; do
 	fi
 done
 exec 3>&-
+[ "$locked" = 1 ] && modem_unlock
+trap - EXIT
+exit $rc

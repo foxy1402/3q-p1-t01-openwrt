@@ -2,8 +2,8 @@
 # First-boot defaults for the cellular uplink: a "wwan" interface that works on
 # its own (APN taken from the SIM), in the WAN zone, used after a wired uplink.
 
-[ -n "$(uci -q get network.wwan)" ] || {
-	zone=$(uci show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p")
+zone=$(uci show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p")
+if [ -z "$(uci -q get network.wwan)" ]; then
 	[ -n "$zone" ] || exit 0
 	uci -q batch <<-EOF
 		set network.wwan=interface
@@ -15,7 +15,17 @@
 		commit network
 		commit firewall
 	EOF
-}
+elif [ -n "$zone" ]; then
+	# a restored backup may carry a wwan interface outside the WAN zone;
+	# without the zone it gets no NAT and no WAN firewall rules
+	case " $(uci -q get firewall.$zone.network) " in
+	*" wwan "*) ;;
+	*)
+		uci -q add_list "firewall.$zone.network=wwan"
+		uci -q commit firewall
+		;;
+	esac
+fi
 
 # The wired uplink keeps a metric of its own (10): the watchdog's switch-over
 # route over the cellular connection (metric 5) is preferred while the wired

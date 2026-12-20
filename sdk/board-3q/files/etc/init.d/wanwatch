@@ -13,3 +13,14 @@ start_service() {
 	procd_set_param respawn 3600 5 0
 	procd_close_instance
 }
+
+# LuCI Save & Apply (Network, Failover & jacks) fires config.change;
+# ucitrack JSON triggers are inert for procd services, so register the
+# reload trigger here or settings silently wait for a reboot.
+service_triggers() {
+	procd_add_reload_trigger "wanwatch"
+}
+
+reload_service() {
+	restart
+}

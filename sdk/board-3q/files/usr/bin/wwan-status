@@ -153,6 +153,9 @@ if [ -n "$control" ]; then
 		[ "$bars" -gt 0 ] && signal="$(( -113 + 2 * index )) dBm RSSI"
 		;;
 	*)
+		# AT answers take the turn on the modem too; without it this
+		# poll would talk over a connection attempt
+		if modem_lock 3; then
 		pin=$(/usr/bin/wwan-at "$control" 'AT+CPIN?' 2>/dev/null | sed -n 's/^+CPIN: //p' | tr -d '\r')
 		card=""
 		index=$(/usr/bin/wwan-at "$control" 'AT+CSQ' 2>/dev/null | sed -n 's/^+CSQ: \([0-9]*\),.*/\1/p' | tr -d '\r')
@@ -167,6 +170,10 @@ if [ -n "$control" ]; then
 		*",3") reg=denied ;;
 		*) reg=none ;;
 		esac
+		modem_unlock
+		else
+			touch "$busyfile"
+		fi
 		;;
 	esac
 
@@ -188,13 +195,21 @@ fi
 # The network code of the SIM's operator, for the APN, when the modem is not on
 # a network.  Only the code is kept in /tmp, never the whole SIM identity.
 CACHE=/tmp/wwan-operator
-if [ "$sim" != puk ] && [ "$sim" != pin ] && [ -z "$mcc" ] && [ "$busy" = 0 ]; then
+# Only ask the SIM who it is when it is ready: with no SIM / unknown state
+# a full IMSI query on every LuCI poll keeps the modem lock busy and
+# starves connection setup.  A failed lookup is negative-cached 5 min.
+if [ "$sim" = ready ] && [ -z "$mcc" ] && [ "$busy" = 0 ]; then
+	[ -n "$(find "$CACHE" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && rm -f "$CACHE"
 	op=$(cat "$CACHE" 2>/dev/null)
 	case "$op" in
 	[0-9]*-[0-9]*) ;;
 	*)
 		op=""
-		imsi=$(/usr/sbin/wwan-imsi "$control" "$driver")
+		imsi=""
+		if [ -z "$(find /tmp/wwan-operator.neg -maxdepth 0 -mmin -5 2>/dev/null)" ]; then
+			imsi=$(/usr/sbin/wwan-imsi "$control" "$driver")
+			[ -n "$imsi" ] || touch /tmp/wwan-operator.neg
+		fi
 		case "$imsi" in
 		[0-9]*)
 			mnc="${imsi:3:2}"
@@ -217,7 +232,7 @@ cellular() {
 	return 1
 }
 iface=""
-[ "$(uci -q get network.wwan)" = wwan ] && cellular wwan && iface=wwan
+[ "$(uci -q get network.wwan)" = interface ] && cellular wwan && iface=wwan
 [ -n "$iface" ] || for cfg in $(uci -q show network | sed -nE "s/^network\.([^.]+)\.proto='[^']*'$/\1/p"); do
 	cellular "$cfg" && { iface="$cfg"; break; }
 done
@@ -247,6 +262,8 @@ if [ "$found" = 0 ]; then
 	hint="No cellular modem was detected."
 elif [ "$busy" = 1 ] && [ "$sim" = unknown ]; then
 	hint="The modem is busy setting up a connection. Its details show here in a moment."
+elif [ "$sim" = unknown ]; then
+	hint="The modem does not answer about the SIM. There may be no SIM inserted, or the modem is still starting: wait a minute, then check again. If it stays like this, restart the router."
 elif [ "$sim" = absent ]; then
 	hint="No usable SIM card was detected. Insert a SIM, then restart the router."
 elif [ "$sim" = puk ]; then

@@ -52,8 +52,10 @@ return view.extend({
 		poll.add(L.bind(function() {
 			return callStatus().then(L.bind(function(state) {
 				this.showState(container, state);
-			}, this));
-		}, this), 5);
+			}, this)).catch(function() {
+				/* keep last state; next poll retries */
+			});
+		}, this), 10);
 
 		return container;
 	},

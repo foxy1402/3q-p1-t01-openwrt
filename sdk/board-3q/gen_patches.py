@@ -1,13 +1,32 @@
 #!/usr/bin/env python3
-"""Generate 3Q P1-T01 kernel patches and OpenWrt source edits inside /work/owrt."""
+"""Generate 3Q P1-T01 kernel patches and OpenWrt source edits.
+
+Defaults match the documented Docker build (OpenWrt tree in /work/owrt,
+pristine kernel sources in /work/k6, this repo mounted at /host); every
+path can be overridden from the environment:
+  OWRT, KERNEL_SRC, BOARD_DIR.
+The kernel patches are exact-context edits against Linux 6.6.73 (the
+OpenWrt 24.10.0 kernel): every anchor is asserted, so a different kernel
+fails loudly instead of producing a half-applied patch.  Files are
+written atomically (temporary file, then rename).
+"""
 import os
 import shutil
 import difflib
 
-OWRT = "/work/owrt"
+OWRT = os.environ.get("OWRT", "/work/owrt")
+KERNEL_SRC = os.environ.get("KERNEL_SRC", "/work/k6/linux-6.6.73")
+BOARD_DIR = os.environ.get("BOARD_DIR", "/host/board-3q")
 PATCHES = f"{OWRT}/target/linux/ath79/patches-6.6"
-EHCI_SRC = "/work/k6/linux-6.6.73/drivers/usb/host/ehci-hcd.c"
+EHCI_SRC = f"{KERNEL_SRC}/drivers/usb/host/ehci-hcd.c"
 LOG = []
+
+
+def write_atomic(path, text):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def log(msg):
@@ -90,8 +109,8 @@ ins = anchor + """
 ehci_new = ehci_new.replace(anchor, ins, 1)
 assert ehci_new != ehci_old
 
-with open(f"{PATCHES}/920-ehci-3q-p1-t01.patch", "w") as f:
-    f.write(make_patch("drivers/usb/host/ehci-hcd.c", ehci_old, ehci_new))
+write_atomic(f"{PATCHES}/920-ehci-3q-p1-t01.patch",
+             make_patch("drivers/usb/host/ehci-hcd.c", ehci_old, ehci_new))
 log("wrote 920-ehci-3q-p1-t01.patch")
 
 # ---------------------------------------------------------------------------
@@ -127,7 +146,9 @@ assert fn_anchor in phy_new
 helper = """/*
  * 3Q P1-T01 (AR9341 rev 3) USB PHY fixups, mirroring the vendor
  * ath_usb_ehci bring-up: program the PHY configuration register and apply
- * the rev 3 PHY misc and TX-TX IDP workarounds.
+ * the rev 3 PHY misc and TX-TX IDP workarounds.  Gated on the board
+ * compatible only: the register values are the vendor's for this board's
+ * silicon revision, other revisions are untested.
  */
 static void ar7200_usb_phy_3q_fixup(void)
 {
@@ -170,14 +191,14 @@ call_new = """\tif (priv->rst_phy_analog)
 phy_new = phy_new.replace(call_anchor, call_new, 1)
 assert phy_new != phy_old
 
-with open(f"{PATCHES}/921-phy-ar7200-usb-3q-p1-t01.patch", "w") as f:
-    f.write(make_patch(phy_rel, phy_old, phy_new))
+write_atomic(f"{PATCHES}/921-phy-ar7200-usb-3q-p1-t01.patch",
+             make_patch(phy_rel, phy_old, phy_new))
 log("wrote 921-phy-ar7200-usb-3q-p1-t01.patch")
 
 # ---------------------------------------------------------------------------
 # Copy DTS into the OpenWrt tree
 # ---------------------------------------------------------------------------
-dts_src = "/host/board-3q/ar9341_3q_p1-t01.dts"
+dts_src = f"{BOARD_DIR}/ar9341_3q_p1-t01.dts"
 dts_dst = f"{OWRT}/target/linux/ath79/dts/ar9341_3q_p1-t01.dts"
 shutil.copyfile(dts_src, dts_dst)
 log(f"copied DTS to {dts_dst}")
@@ -189,29 +210,50 @@ gm_path = f"{OWRT}/target/linux/ath79/image/generic.mk"
 with open(gm_path, "r") as f:
     gm = f.read()
 
-if "Device/3q_p1-t01" in gm:
-    log("generic.mk already has Device/3q_p1-t01")
-else:
-    anchor = "define Device/atheros_db120\n"
-    assert anchor in gm
-    profile = """define Device/3q_p1-t01
+# The full package set the image advertises is selected here, so the
+# profile alone builds the WWAN stack; config.diffconfig in the repo root
+# pins the rest (LuCI and friends) for a reproducible release build.
+# IMAGE_SIZE leaves at least 448 KiB of overlay in the 7616 KiB firmware
+# concat: a max-size image with zero overlay could not save settings.
+# LOADER_FLASH_OFFS is where the loader starts scanning flash for the
+# OKLI kernel: fwconcat0 at 0x50000, not the loader's own home at
+# 0x580000.  Do not "correct" it to 0x580000, the kernel would not be
+# found and the box would halt in the loader.
+profile = """define Device/3q_p1-t01
   $(Device/loader-okli-uimage)
   SOC := ar9341
   DEVICE_VENDOR := 3Q
   DEVICE_MODEL := P1-T01
   DEVICE_PACKAGES := kmod-usb2 kmod-usb-serial kmod-usb-serial-wwan \\
-\tkmod-usb-serial-option
-  IMAGE_SIZE := 7616k
-  SUPPORTED_DEVICES += 3q,p1-t01
+\tkmod-usb-serial-option kmod-usb-net kmod-usb-net-qmi-wwan \\
+\tkmod-usb-net-cdc-mbim kmod-usb-net-cdc-ncm kmod-usb-net-cdc-ether \\
+\tkmod-usb-net-cdc-eem kmod-usb-net-rndis kmod-usb-net-huawei-cdc-ncm \\
+\tkmod-usb-wdm uqmi umbim comgt comgt-ncm chat wwan \\
+\tluci-proto-qmi luci-proto-mbim luci-proto-ncm \\
+\tzram-swap swconfig usbutils usbids
+  IMAGE_SIZE := 7168k
   LOADER_FLASH_OFFS := 0x50000
   KERNEL := kernel-bin | append-dtb | lzma | uImage lzma -M 0x4f4b4c49
 endef
 TARGET_DEVICES += 3q_p1-t01
 
 """
+import re
+existing = re.search(
+    r"define Device/3q_p1-t01\n.*?^TARGET_DEVICES \+= 3q_p1-t01\n\n",
+    gm, flags=re.M | re.S)
+if existing:
+    if existing.group(0) != profile:
+        gm = gm[:existing.start()] + profile + gm[existing.end():]
+        write_atomic(gm_path, gm)
+        log("updated Device/3q_p1-t01 in generic.mk")
+    else:
+        log("generic.mk Device/3q_p1-t01 already current")
+else:
+    anchor = "define Device/atheros_db120\n"
+    assert anchor in gm
     gm = gm.replace(anchor, profile + anchor, 1)
-    with open(gm_path, "w") as f:
-        f.write(gm)
+    write_atomic(gm_path, gm)
     log("patched generic.mk with Device/3q_p1-t01")
 
 # ---------------------------------------------------------------------------
@@ -236,10 +278,9 @@ else:
 \t\t;;
 """
     net = net.replace(anchor, case + anchor, 1)
-    with open(net_path, "w") as f:
-        f.write(net)
+    write_atomic(net_path, net)
     log("patched 02_network with 3q,p1-t01 case")
 
-with open("/host/board-3q/gen_patches.log", "w") as f:
+with open(f"{BOARD_DIR}/gen_patches.log", "w") as f:
     f.write("\n".join(LOG) + "\n")
 print("OK")

@@ -17,9 +17,19 @@
 #     validates the guess; a port that answers nothing is given back to the
 #     serial driver.
 #
-# The driver ID added here matches every vendor-specific interface of the modem,
-# so it is removed again right after binding: left in place it would claim the
-# serial ports as QMI ports the next time the modem enumerates.
+# The QMI driver ID added here matches every vendor-specific interface of the
+# modem, so it is removed again right after binding: left in place it would
+# claim the serial ports as QMI ports the next time the modem enumerates.
+# The option (serial) ID is left in place on purpose: without it the serial
+# ports do not rebind after the QMI interfaces are unbound from option, and
+# on re-enumeration this binder runs again and moves the QMI pair back.
+#
+# Only modems in the known table below (plus any "vid:pid" lines the user
+# adds to /etc/wwan-bind.ids) are bound by this heuristic.  Replacement
+# cards the kernel already knows (Quectel EC25 family, Sierra MC7455, ...)
+# arrive with a network function or a QMI port and are left to the kernel;
+# an unknown vendor-specific USB device is never grabbed just for looking
+# modem-shaped.
 
 . /lib/functions.sh
 . /usr/share/wwan/modem.sh
@@ -116,6 +126,15 @@ bind_device() {
 
 	port=$(qmi_port) && { log "$DEV ($vid:$pid) already has $port"; return 0; }
 	[ "$(net_count)" = 0 ] || { log "$DEV ($vid:$pid) has a network function, nothing to do"; return 0; }
+	case "$vid:$pid" in
+	1c9e:9b05) ;;	# Longsung U8300 / 3Q LM9105, the built-in modem
+	*)
+		if ! grep -qi "^$vid:$pid" /etc/wwan-bind.ids 2>/dev/null; then
+			log "$DEV ($vid:$pid) is not a known modem, leaving it alone (add it to /etc/wwan-bind.ids to bind it anyway)"
+			return 0
+		fi
+		;;
+	esac
 
 	# 1. serial ports for devices the kernel tables do not list at all
 	if [ -e "$OPTION/new_id" ]; then
@@ -216,18 +235,32 @@ bind_device() {
 	return 0
 }
 
-# one binder at a time; the hotplug and boot paths may overlap
+# one binder at a time; the hotplug and boot paths may overlap.  A binder
+# can legitimately run for over a minute (settling plus QMI validation),
+# so its lock is only taken over when the owner is gone or after four
+# minutes, and taking over renames the stale lock away atomically.
 LOCK=/var/run/wwan-bind.lock
-unlock() { rmdir "$LOCK" 2>/dev/null; }
+unlock() {
+	if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ]; then
+		rm -f "$LOCK/pid"
+		rmdir "$LOCK" 2>/dev/null
+	fi
+}
 trap unlock EXIT
 tries=0
 until mkdir "$LOCK" 2>/dev/null; do
 	tries=$((tries + 1))
-	[ "$tries" -gt 30 ] && exit 1
-	# a lock older than a minute belongs to a binder that died
-	[ -n "$(find "$LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$LOCK" 2>/dev/null
+	[ "$tries" -gt 90 ] && exit 1
+	owner=$(cat "$LOCK/pid" 2>/dev/null)
+	if { [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; } || \
+	   [ -n "$(find "$LOCK" -maxdepth 0 -mmin +4 2>/dev/null)" ]; then
+		stale="$LOCK.stale.$$.$tries"
+		mv "$LOCK" "$stale" 2>/dev/null && rm -rf "$stale"
+		continue
+	fi
 	sleep 1
 done
+echo "$$" > "$LOCK/pid"
 
 case "$1" in
 all)

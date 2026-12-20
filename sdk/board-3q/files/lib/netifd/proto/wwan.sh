@@ -23,8 +23,9 @@ wwan_keep_profiles=0
 # the program itself, found before the function of the same name below
 UQMI=$(command -v uqmi)
 
-# The APN is passed along with every connection request anyway, so the built-in
-# modem is not asked to store it in one of its connection profiles.
+# The APN is passed along with every connection request anyway, so no modem
+# (built-in or a replacement card such as an EC25) is asked to store it in
+# one of its connection profiles: stored profiles are left alone.
 # Every query takes the turn on the modem and gets an outer time limit as well
 # (see modem.sh): five seconds more than uqmi's own timeout, which is 25
 # seconds unless the call says otherwise.
@@ -80,11 +81,6 @@ wwan_retry_pause() {
 	done
 }
 
-wwan_is_builtin() {
-	local dev
-	dev=$(readlink -f "/sys/class/usbmisc/$(basename "$ctl_device")/device" 2>/dev/null) || return 1
-	[ "$(cat "${dev%/*}/idVendor" 2>/dev/null):$(cat "${dev%/*}/idProduct" 2>/dev/null)" = 1c9e:9b05 ]
-}
 
 proto_mbim_setup() { echo "wwan[$$] mbim proto is missing"; }
 proto_qmi_setup() { echo "wwan[$$] qmi proto is missing"; }
@@ -148,7 +144,7 @@ wwan_sim_usable() {
 			esac
 			;;
 		cdc_mbim)
-			state=$(modem_lock 10; limited 10 umbim -n -d "$ctl_device" pinstate 2>&1 | tr -d '\r'; modem_unlock)
+			state=$(modem_lock 10 && { limited 10 umbim -n -d "$ctl_device" pinstate 2>&1 | tr -d '\r'; modem_unlock; })
 			case "$state" in
 			*Unlocked*) return 0 ;;
 			*" - puk"*) return 2 ;;
@@ -270,7 +266,7 @@ proto_wwan_setup() {
 
 	wwan_auto_apn
 
-	[ "$driver" = qmi_wwan ] && wwan_is_builtin && wwan_keep_profiles=1
+	[ "$driver" = qmi_wwan ] && wwan_keep_profiles=1
 
 	case $driver in
 	qmi_wwan)		proto_qmi_setup $@ ;;
@@ -284,11 +280,12 @@ proto_wwan_setup() {
 
 	# Some errors make the protocol scripts give up for good although they
 	# clear by themselves, such as a modem that answers nothing for a while:
-	# netifd may try again after the pause then.  A wrong PIN or a locked SIM
-	# needs the user; those stay given up.
+	# netifd may try again after the pause then.  A wrong PIN
+	# (PIN_STATUS_FAILED) or a locked SIM needs the user; those stay given
+	# up, so a wrong PIN is never resubmitted towards a PUK lock.
 	errors=$(ubus call network.interface."$interface" status 2>/dev/null | jsonfilter -e "@['errors'][*].code" 2>/dev/null)
 	case "$errors" in
-	*SIM_ILLEGAL_STATE*|*SIM_NOT_INITIALIZED*|*PIN_STATUS_FAILED*|*NO_CID*)
+	*SIM_ILLEGAL_STATE*|*SIM_NOT_INITIALIZED*|*NO_CID*)
 		ubus call network.interface."$interface" up >/dev/null 2>&1 ;;
 	esac
 	[ "$(ubus call network.interface."$interface" status 2>/dev/null | jsonfilter -e '@.autostart' 2>/dev/null)" = true ] || return $rc

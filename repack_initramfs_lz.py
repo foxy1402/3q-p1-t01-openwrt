@@ -10,8 +10,8 @@ size, and wrap it back into an identical uImage header.
 """
 import lzma
 import struct
+import os
 import sys
-import time
 import zlib
 
 
@@ -34,6 +34,9 @@ def main():
     payload = d[64:64 + size]
     if len(payload) != size:
         raise SystemExit("truncated uImage")
+    trailing = d[64 + size:]
+    if trailing.strip(b"\xff\x00"):
+        raise SystemExit(f"{len(trailing)} unexpected trailing bytes; refusing to drop them")
 
     raw = lzma.decompress(payload, format=lzma.FORMAT_ALONE)
     print("in", len(d), "payload", len(payload),
@@ -56,7 +59,9 @@ def main():
     print("out lzma", len(lz), "usize field",
           hex(int.from_bytes(lz[5:13], "little")))
 
-    nhdr = struct.pack(">IIIIIIIBBBB", 0x27051956, 0, int(time.time()),
+    # deterministic: SOURCE_DATE_EPOCH when set, else the input's timestamp
+    out_ts = int(os.environ.get("SOURCE_DATE_EPOCH", ts))
+    nhdr = struct.pack(">IIIIIIIBBBB", 0x27051956, 0, out_ts,
                        len(lz), load, ep, 0, os_, arch, typ, comp)
     nhdr += name.ljust(32, b"\0")
     assert len(nhdr) == 64

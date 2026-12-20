@@ -13,19 +13,28 @@
 #        wan-watch status     print the last result
 #
 # Settings in /etc/config/wanwatch: wanwatch.main.interval (seconds),
-# wanwatch.main.failover (0 turns the switch-over off), wanwatch.main.targets
-# (addresses to ping when the defaults are blocked).
+# wanwatch.main.failover (0 turns the switch-over off; it is on by default),
+# wanwatch.main.cell_interval (seconds between cellular checks while the
+# wired uplink works, default 30, so a metered SIM is not pinged every few
+# seconds forever), wanwatch.main.cell_check (0 never pings through the
+# cellular connection; failover then trusts the interface being up),
+# wanwatch.main.targets (addresses to ping when the defaults are blocked).
 
 . /lib/functions.sh
 
 LED=${WANWATCH_LED:-/sys/class/leds/green:internet}
+LED_RED=${WANWATCH_LED_RED:-/sys/class/leds/red:network}
 WIRED=${WANWATCH_WIRED:-wan}
 CELL=${WANWATCH_CELL:-wwan}
 
 interval=$(uci -q get wanwatch.main.interval)
-[ -n "$interval" ] || interval=5
+case "$interval" in ''|*[!0-9]*|0) interval=5 ;; esac
 failover_allowed=1
 [ "$(uci -q get wanwatch.main.failover)" = 0 ] && failover_allowed=0
+cell_interval=$(uci -q get wanwatch.main.cell_interval)
+case "$cell_interval" in ''|*[!0-9]*) cell_interval=30 ;; esac
+cell_check=1
+[ "$(uci -q get wanwatch.main.cell_check)" = 0 ] && cell_check=0
 TARGETS=${WANWATCH_TARGETS:-$(uci -q get wanwatch.main.targets)}
 [ -n "$TARGETS" ] || TARGETS="1.1.1.1 8.8.8.8"
 wired_targets=${WANWATCH_WIRED_TARGETS:-$TARGETS}
@@ -43,6 +52,17 @@ led() {
 	blink) echo timer > "$LED/trigger"; echo 200 > "$LED/delay_on"; echo 800 > "$LED/delay_off" ;;
 	off) echo none > "$LED/trigger"; echo 0 > "$LED/brightness" ;;
 	esac
+}
+
+# red network LED: on while neither uplink reaches the internet
+led_red() {
+	[ -d "$LED_RED" ] || return 0
+	echo none > "$LED_RED/trigger"
+	if [ "$1" = on ]; then
+		cat "$LED_RED/max_brightness" > "$LED_RED/brightness"
+	else
+		echo 0 > "$LED_RED/brightness"
+	fi
 }
 
 # "up" flag and device of an interface: "true wwan0", or nothing
@@ -72,27 +92,43 @@ FAILOVER_METRIC=5
 failover=0
 
 clean_failover() {
+	# only our own switch-over route: metric 5 on a cellular device.
+	# A metric-5 route somebody else put on another device is left alone.
 	local d
-	for d in $(ip -4 route show 2>/dev/null | sed -n 's/^default\( .*\)* dev \([^ ]*\)\( .*\)* metric '"$FAILOVER_METRIC"'[[:space:]]*$/\2/p'); do
+	for d in $(ip -4 route show 2>/dev/null | sed -n 's/^default\( .*\)* dev \(wwan[0-9]*\|usb[0-9]*\)\( .*\)* metric '"$FAILOVER_METRIC"'[[:space:]]*$/\2/p'); do
 		ip -4 route del default dev "$d" metric $FAILOVER_METRIC 2>/dev/null
 	done
+	failover_gw=""
+	failover_dev=""
 }
 
+failover_gw=""
+failover_dev=""
 set_failover() {
 	local cell gw
 	if [ "$1" = 1 ]; then
-		[ "$failover" = 0 ] && [ "$failover_allowed" = 1 ] || return 0
+		[ "$failover_allowed" = 1 ] || return 0
 		set -- $(interface "$CELL")
 		cell="$2"
 		[ -n "$cell" ] || return 1
 		gw=$(ip -4 route show 2>/dev/null | sed -n 's/^default via \([0-9.]*\) dev '"$cell"'\( .*\)*$/\1/p' | tr -d ' ' | head -n 1)
+		# a cellular reconnect can change the gateway while the
+		# switch-over is active: keep the route pointing at the
+		# current one instead of the first one seen
+		if [ "$failover" = 1 ] && [ "$gw" = "$failover_gw" ] && [ "$cell" = "$failover_dev" ]; then
+			return 0
+		fi
 		if [ -n "$gw" ]; then
 			ip -4 route replace default via "$gw" dev "$cell" metric $FAILOVER_METRIC
 		else
 			ip -4 route replace default dev "$cell" metric $FAILOVER_METRIC
 		fi
-		failover=1
-		logger -t wan-watch "the wired uplink has no internet: traffic goes over the cellular connection"
+		failover_gw="$gw"
+		failover_dev="$cell"
+		if [ "$failover" = 0 ]; then
+			failover=1
+			logger -t wan-watch "the wired uplink has no internet: traffic goes over the cellular connection"
+		fi
 	else
 		[ "$failover" = 1 ] || return 0
 		failover=0
@@ -105,26 +141,44 @@ if [ -n "$WANWATCH_ONCE" ]; then
 	# a single check keeps what it set, the LED and the switch-over route
 	clean_failover
 else
-	trap 'set_failover 0; led off; rm -f /tmp/wanwatch.state' EXIT
-	trap 'set_failover 0; led off; rm -f /tmp/wanwatch.state; exit 0' INT TERM
+	trap 'set_failover 0; led off; led_red off; rm -f /tmp/wanwatch.state' EXIT
+	trap 'set_failover 0; led off; led_red off; rm -f /tmp/wanwatch.state; exit 0' INT TERM
 	clean_failover
 fi
 
+cell_ok=0
+last_cell_check=0
 while :; do
 	set -- $(interface "$WIRED"); wired="$2"; [ "$1" = true ] || wired=""
 	set -- $(interface "$CELL"); cell="$2"; [ "$1" = true ] || cell=""
 
 	wired_ok=0
-	cell_ok=0
 	[ -n "$wired" ] && reaches "$wired" "$wired_targets" && wired_ok=1
-	[ -n "$cell" ] && reaches "$cell" "$cell_targets" && cell_ok=1
+	if [ -z "$cell" ]; then
+		cell_ok=0
+	elif [ "$cell_check" = 0 ]; then
+		# never ping through cellular: an up interface is trusted
+		cell_ok=1
+	else
+		# while the wired uplink works the cellular side is only
+		# checked every cell_interval, so a metered SIM is not
+		# pinged every few seconds forever; as soon as the wired
+		# side fails, cellular is checked every round again
+		now=$(cut -d. -f1 /proc/uptime)
+		if [ "$wired_ok" = 0 ] || [ "$cell_interval" = 0 ] || \
+		   [ $((now - last_cell_check)) -ge "$cell_interval" ]; then
+			last_cell_check="$now"
+			cell_ok=0
+			reaches "$cell" "$cell_targets" && cell_ok=1
+		fi
+	fi
 
 	if [ "$wired_ok" = 1 ] || [ "$cell_ok" = 1 ]; then
-		led on
+		led on; led_red off
 	elif [ -n "$wired" ] || [ -n "$cell" ]; then
-		led blink
+		led blink; led_red on
 	else
-		led off
+		led off; led_red on
 	fi
 
 	if [ "$cell_ok" = 1 ] && [ -n "$wired" ] && [ "$wired_ok" = 0 ]; then

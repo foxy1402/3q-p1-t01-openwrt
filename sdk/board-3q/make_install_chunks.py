@@ -14,6 +14,7 @@ import hashlib
 import os
 import struct
 import sys
+import zlib
 
 FWCONCAT0_SIZE = 0x530000
 FWCONCAT1_SIZE = 0x0F0000
@@ -26,14 +27,23 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def parse_uimage(data):
+def parse_uimage(data, expect_magic=0x27051956):
+    """Parse and CRC-check a uImage header; None when it does not verify."""
     if len(data) < 64:
         return None
     magic, hcrc, timestamp, size, load, ep, dcrc, os_, arch, typ, comp, name = (
         struct.unpack(">IIIIIIIBBBB32s", data[:64])
     )
-    if magic != 0x27051956:
+    if magic != expect_magic:
         return {"magic": f"0x{magic:08x}", "valid": False}
+    hdr = bytearray(data[:64])
+    hdr[4:8] = b"\0\0\0\0"
+    if zlib.crc32(bytes(hdr)) & 0xFFFFFFFF != hcrc:
+        return {"magic": f"0x{magic:08x}", "valid": False, "error": "header CRC"}
+    if 64 + size > len(data):
+        return {"magic": f"0x{magic:08x}", "valid": False, "error": "truncated"}
+    if zlib.crc32(data[64:64 + size]) & 0xFFFFFFFF != dcrc:
+        return {"magic": f"0x{magic:08x}", "valid": False, "error": "data CRC"}
     return {
         "valid": True,
         "hcrc": f"0x{hcrc:08x}",
@@ -42,9 +52,30 @@ def parse_uimage(data):
         "entry": f"0x{ep:08x}",
         "dcrc": f"0x{dcrc:08x}",
         "comp": comp,
+        "arch": arch,
         "name": name.split(b"\0", 1)[0].decode("latin1"),
         "total_size": f"0x{64 + size:x}",
     }
+
+
+def validate_sysupgrade(sysup, path):
+    """Refuse anything that is not this board's OKLI sysupgrade image.
+
+    The chunks this script writes are flashed raw, with no board check on
+    the router, so a wrong image must be caught here, not on the device.
+    """
+    info = parse_uimage(sysup, expect_magic=0x4F4B4C49)  # "OKLI"
+    if not info or not info["valid"]:
+        raise SystemExit(f"{path} is not a valid OKLI kernel image: {info}")
+    if info["load"] != "0x80060000" or info["entry"] != "0x80060000":
+        raise SystemExit(f"{path}: unexpected load/entry {info['load']}/{info['entry']}")
+    if b"hsqs" not in sysup:
+        raise SystemExit(f"{path}: no squashfs rootfs found")
+    # fwtool metadata (deadc0de marker + JSON) names the supported board
+    if b"\xde\xad\xc0\xde" not in sysup or b"3q,p1-t01" not in sysup:
+        raise SystemExit(
+            f"{path}: no fwtool metadata for 3q,p1-t01; wrong board's image?")
+    return info
 
 
 def main():
@@ -55,6 +86,7 @@ def main():
     os.makedirs(outdir, exist_ok=True)
 
     sysup = open(sysup_path, "rb").read()
+    validate_sysupgrade(sysup, sysup_path)
     if len(sysup) > TOTAL_SIZE:
         raise SystemExit(
             f"sysupgrade image too large: 0x{len(sysup):x} > 0x{TOTAL_SIZE:x}"
@@ -78,6 +110,11 @@ def main():
     info = parse_uimage(loader)
     if not info or not info["valid"]:
         raise SystemExit(f"{loader_path} is not a valid uImage: {info}")
+    if info["load"] != "0x80060000" or info["entry"] != "0x80060000" or info["comp"] != 3:
+        raise SystemExit(f"{loader_path}: not the LZMA loader-okli image: {info}")
+    trailing = loader[64 + int(info["size"], 16):]
+    if trailing.strip(b"\xff"):
+        raise SystemExit(f"{loader_path}: {len(trailing)} unexpected trailing bytes")
     if len(loader) > LOADER_SIZE:
         raise SystemExit(f"loader too large: 0x{len(loader):x}")
     loader_padded = loader + b"\xff" * (LOADER_SIZE - len(loader))

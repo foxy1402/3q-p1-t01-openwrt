@@ -6,6 +6,11 @@
 # Only the first boot after installation or a reset is configured.  Later
 # boots, after an upgrade with settings kept or a restored backup, leave the
 # wireless network as it is.
+#
+# The key is 16 hex characters (64 bits) from /dev/urandom.  It is shown in
+# LuCI under Network, Wireless; change it there.  There is no root password
+# until one is set, so whoever joins this network first could take over the
+# router: set a root password at first login (see the README).
 
 # dropbear creates its host keys after the defaults have run, so they only
 # exist when this is not the first boot
@@ -19,8 +24,9 @@ done
 # the last four digits of the router's address tell neighbouring routers apart
 suffix=$(sed 's/.*:\(..:..\)$/\1/' /sys/class/net/eth0/address 2>/dev/null | tr -d : | tr 'abcdef' 'ABCDEF')
 ssid="3Q-P1-T01${suffix:+-$suffix}"
-key=$(tr -dc '0-9A-F' < /dev/urandom | head -c 12)
+key=$(tr -dc '0-9A-F' < /dev/urandom | head -c 16)
 
+applied=0
 for cfg in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
 	[ "$(uci -q get wireless.$cfg.ssid)" = OpenWrt ] || continue
 	[ "$(uci -q get wireless.$cfg.encryption)" = none ] || continue
@@ -33,6 +39,22 @@ for cfg in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\
 		${dev:+set wireless.$dev.disabled='0'}
 		commit wireless
 	EOF
+	applied=1
 done
+
+# If the preset could not be applied (the generated config was not the
+# expected open "OpenWrt" network), never leave a radio broadcasting an
+# open network: switch every radio off and let the user enable it in LuCI.
+if [ "$applied" = 0 ]; then
+	# 96-wifi-secure-default may already have secured it; only switch off
+	# a radio that would still broadcast an open network.
+	for cfg in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+		[ "$(uci -q get wireless.$cfg.encryption)" = none ] || continue
+		dev=$(uci -q get "wireless.$cfg.device")
+		[ -n "$dev" ] && uci -q set "wireless.$dev.disabled=1"
+	done
+	uci -q commit wireless
+	logger -t wifi-preset "first-boot Wi-Fi preset not applied; open radios left off"
+fi
 
 exit 0

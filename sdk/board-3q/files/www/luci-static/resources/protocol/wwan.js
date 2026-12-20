@@ -47,7 +47,7 @@ return network.registerProtocol('wwan', {
 		o = s.taboption('general', form.Value, 'apn', _('APN'),
 			_('Leave empty (or "auto") to use the internet APN of the SIM\'s operator.'));
 		o.value('auto', _('Automatic, from the SIM'));
-		o.rmempty = false;
+		o.rmempty = true;
 
 		o = s.taboption('general', form.Value, 'pincode', _('PIN'));
 		o.datatype = 'and(uinteger,minlength(4),maxlength(8))';
@@ -85,7 +85,7 @@ return network.registerProtocol('wwan', {
 
 		o = s.taboption('advanced', form.Value, 'mtu', _('Override MTU'));
 		o.placeholder = '1500';
-		o.datatype = 'max(9200)';
+		o.datatype = 'range(576,9200)';
 
 		o = s.taboption('advanced', form.Flag, 'defaultroute',
 			_('Use default gateway'),
@@ -94,7 +94,7 @@ return network.registerProtocol('wwan', {
 
 		o = s.taboption('advanced', form.Value, 'metric',
 			_('Use gateway metric'),
-			_('Connections with a lower metric are preferred. The wired uplink uses 0, so a value above 0 makes the modem the fallback.'));
+			_('Connections with a lower metric are preferred. The wired uplink uses 10 and this interface defaults to 50, so the modem is the fallback; failover temporarily uses 5.'));
 		o.placeholder = '50';
 		o.datatype = 'uinteger';
 		o.depends('defaultroute', '1');

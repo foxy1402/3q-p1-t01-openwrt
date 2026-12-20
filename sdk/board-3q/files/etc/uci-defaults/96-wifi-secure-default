@@ -1,0 +1,32 @@
+#!/bin/sh
+# Secure an untouched default wireless network ("OpenWrt", no encryption)
+# whenever this script first runs: a fresh install, a reset, or an upgrade
+# with settings kept from a version where the first-boot preset never
+# applied (the live unit that prompted this was broadcasting an open
+# network).  A network the user named or secured themselves is left alone.
+#
+# The key is 16 hex characters (64 bits) from /dev/urandom, shown in LuCI
+# under Network, Wireless.  Set a root password at first login: until then
+# whoever joins this network first could take over the router.
+
+[ -s /etc/config/wireless ] || exit 0
+
+suffix=$(sed 's/.*:\(..:..\)$/\1/' /sys/class/net/eth0/address 2>/dev/null | tr -d : | tr 'abcdef' 'ABCDEF')
+ssid="3Q-P1-T01${suffix:+-$suffix}"
+key=$(tr -dc '0-9A-F' < /dev/urandom | head -c 16)
+
+for cfg in $(uci -q show wireless | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+	[ "$(uci -q get wireless.$cfg.ssid)" = OpenWrt ] || continue
+	[ "$(uci -q get wireless.$cfg.encryption)" = none ] || continue
+	dev=$(uci -q get "wireless.$cfg.device")
+	uci -q batch <<-EOF
+		set wireless.$cfg.ssid='$ssid'
+		set wireless.$cfg.encryption='psk2'
+		set wireless.$cfg.key='$key'
+		${dev:+set wireless.$dev.disabled='0'}
+		commit wireless
+	EOF
+	logger -t wifi-preset "secured default Wi-Fi network as $ssid (key in LuCI, Network, Wireless)"
+done
+
+exit 0

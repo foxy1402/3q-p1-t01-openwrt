@@ -18,6 +18,9 @@
 		 * makes the kernel use this instead; rootfstype is appended by
 		 * the kernel built-in cmdline and root= is auto-selected from
 		 * the mtdsplit "rootfs" partition (CONFIG_MTD_ROOTFS_ROOT_DEV).
+		 * There is no memory node: the ath79 mach code sizes the
+		 * 64 MB RAM from the DDR controller registers, like every
+		 * other AR934x board in OpenWrt.
 		 */
 		bootargs = "console=ttyS0,115200";
 	};
@@ -230,6 +233,14 @@
 				reg = <0x050000 0x530000>;
 			};
 
+			/*
+			 * Deliberately writable: the first install writes
+			 * the loader from the initramfs, which uses this
+			 * same DTB.  After installation nothing should
+			 * write here again -- sysupgrade never restores
+			 * the loader, and without it the box halts in
+			 * U-Boot until serial/TFTP recovery.
+			 */
 			partition@580000 {
 				label = "loader";
 				reg = <0x580000 0x010000>;
@@ -261,14 +272,17 @@
 				reg = <0x7e0000 0x010000>;
 				read-only;
 
+				/*
+				 * Only the cells with a consumer are described:
+				 * eth1 takes its MAC from nvram+6 and the radio
+				 * its calibration from nvram+0x1000.  (nvram+0
+				 * holds another MAC and nvram+0x5000 a second
+				 * calibration block; nothing uses them.)
+				 */
 				nvmem-layout {
 					compatible = "fixed-layout";
 					#address-cells = <1>;
 					#size-cells = <1>;
-
-					macaddr_art_0: macaddr@0 {
-						reg = <0x0 0x6>;
-					};
 
 					macaddr_art_6: macaddr@6 {
 						reg = <0x6 0x6>;
@@ -276,10 +290,6 @@
 
 					calibration_art_1000: calibration@1000 {
 						reg = <0x1000 0x440>;
-					};
-
-					calibration_art_5000: calibration@5000 {
-						reg = <0x5000 0x440>;
 					};
 				};
 			};

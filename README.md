@@ -16,14 +16,166 @@ and queried automatically.
 > partition can brick the router. Read the whole document before writing to
 > flash. You are responsible for your own hardware.
 
+
 ---
+
+## Quick start (no configuration needed)
+
+**First setup needs a computer with an Ethernet cable** — the Wi-Fi
+key is random per router and is shown in the web interface, so a
+phone alone cannot join until you have read it there once.
+
+1. **Plug in.** Either Ethernet jack works for either job: plug your
+   computer into one and, if you have one, your internet cable into the
+   other. The router works out which is which by itself (AutoWAN). With
+   only a computer plugged in, that jack is your local network.
+   Two exceptions need one manual step in the web interface
+   (step 3): if your ISP gave you a **username/password (PPPoE)**,
+   enter them under **Network → Interfaces → wan** (protocol PPPoE);
+   if your modem also uses **192.168.1.1**, change this router's LAN
+   address under **Network → Interfaces → lan** (for example to
+   192.168.2.1) so the two do not clash.
+2. **Wi-Fi.** The network is named `3Q-P1-T01-XXXX` and is already
+   secured with a random key. Read the key in the web interface under
+   **Network → Wireless** (from the wired computer), then join from
+   your phone; change the name and key there to your own if you like.
+   (Upgrading with settings kept from an older version that left the
+   default open `OpenWrt` network also secures it automatically —
+   look for the new `3Q-P1-T01-XXXX` name and its key in LuCI.)
+3. **Web interface.** Open <https://192.168.1.1> from the wired
+   computer (the browser warns about the self-signed certificate —
+   accept it; plain http redirects there), log in as `root` with no
+   password, and **set a root password immediately** — LuCI shows a
+   warning banner until you do (System → Administration). Until then,
+   anyone who joins your network can take over the router.
+4. **Cellular.** Insert a SIM and restart. The modem, its APN and the
+   connection are set up automatically; **Status → Modem** explains in
+   plain words what the SIM and network are doing. Note the built-in
+   modem only supports Chinese LTE bands (see Notes and limitations);
+   a replacement mini-PCIe card for your country is also detected
+   automatically.
+5. **Lights and failover.** Green *internet* on = internet works;
+   blinking = a cable or SIM link is up but no internet; off = no
+   uplink. Red *network* on = no internet on either uplink. Green
+   *network* flickers with local traffic. If the wired internet dies
+   and cellular works, traffic switches to cellular by itself and
+   switches back when the cable recovers — **that spends SIM data**
+   while active, and readiness checks ping through cellular about
+   0.3 MB/day. Turn either off under **Network → Failover & jacks**
+   if your SIM data is expensive.
+6. **Reset.** Hold the reset button for about 5 seconds to return to
+   these defaults. The slide power switch turns the router off cleanly.
+
+Everything below is the detail behind that: install, recovery, and how
+each piece works.
+
+---
+
+## What's new in v1.3.2 (final)
+
+Micro-fix from the v1.3.1 re-audit (0 Critical; the two new Majors
+were both in the Failover & jacks wiring):
+
+- **Save & Apply now restarts the daemons.** The ucitrack JSON
+  triggers were inert for procd services; `wanwatch`/`autowan` init
+  scripts now register `procd_add_reload_trigger` + `reload_service`,
+  so turning failover off in LuCI takes effect immediately, not at
+  reboot. Verified live by changing settings and watching the
+  daemons restart.
+- **Pinning a jack no longer flaps the WAN.** Pinned/disabled
+  AutoWAN sleeps instead of exiting into procd respawn, and restarts
+  the WAN interface only when the role actually changes. Verified
+  live with a pinned-jack soak.
+- Cellular-check help now warns that interval `0` spends roughly
+  18x the SIM data; TFTP recovery load address raised to
+  `0x82000000` so the decompressed kernel cannot overwrite the
+  compressed image.
+
+## What's new in v1.3.1 (final)
+
+A fix round from a four-agent audit of the v1.3.0 image (structure,
+rootfs security, script logic, LuCI/UX/docs; 0 Critical). Behaviour
+changes:
+
+- **Status page no longer hammers the modem**: the operator/IMSI
+  lookup runs only when the SIM is ready, failures are negative-cached
+  for 5 minutes, and the LuCI modem page polls every 10 s with an
+  error path.
+- **AutoWAN cannot strand management on a static WAN**: a static WAN
+  must prove its gateway answers before a jack is declared the
+  upstream; static without a gateway is unprobeable and logged (pin
+  the jack instead).
+- **`wwan-at` has a total deadline** (15 s, `WWAN_AT_TOTAL`) and a
+  real exit status; a modem streaming unsolicited codes can no longer
+  hold the modem lock until it is stolen.
+- **LuCI redirects to HTTPS by default** so the root password does
+  not cross the LAN in cleartext (self-signed certificate warning).
+- **Network → Failover & jacks** LuCI page: failover on/off, cellular
+  check interval/pinging, AutoWAN on/off and jack pinning — no UCI
+  editing needed, with the SIM-data cost stated in plain words.
+- **Docs corrected**: wired-first setup, PPPoE and 192.168.1.1-clash
+  branches, metered-data disclosure, upgrade Wi-Fi behaviour, reset
+  timing, script lists. Protocol form fixes (APN may be empty, metric
+  help, MTU range).
+
+## What's new in v1.3.0 (final)
+
+v1.3.0 was the hardening release: a hardening pass over v1.2.0 from a full audit
+of the image and sources, plus vendor-style out-of-box behaviour. It was
+flashed onto the development unit with settings kept and verified live:
+SSH and LuCI back after upgrade and after a further reboot, the open
+default Wi-Fi secured automatically, AutoWAN/wan-watch/modem status and
+LEDs behaving as described below, settings and keys preserved. No
+cellular data test was possible (no usable SIM/network on the built-in
+China-band modem, as in Limitations). The behaviour changes are:
+
+- **Modem access is fully serialized.** AT queries (`wwan-at`, `wwan-imsi`,
+  the LuCI status poll) now take the same lock as QMI/MBIM queries and run
+  one port at a time, instead of talking in parallel. Locks can no longer
+  be stolen from a live owner or deleted by a previous owner, and a wedged
+  tool is killed after a grace period instead of holding the modem forever.
+- **Replacement QMI cards keep their stored profiles too** (for example an
+  EC25): the APN is passed per connection request for every modem, as the
+  README always claimed. A wrong SIM PIN is never resubmitted.
+- **The binder only grabs known modems.** The binding heuristic now applies
+  to the built-in LM9105 (and any `vid:pid` added to `/etc/wwan-bind.ids`);
+  an unknown vendor-specific USB device is left alone. Cards the kernel
+  already knows are unchanged.
+- **Vendor-style out-of-box behaviour.** An untouched default open
+  `OpenWrt` Wi-Fi network is secured automatically even when upgrading
+  with settings kept (the audit found a live unit broadcasting open);
+  the red network LED shows "no internet on either uplink", the green
+  network LED shows LAN activity, the modem status no longer claims
+  "the SIM works" when the modem does not answer about the SIM, and
+  the README opens with a no-configuration quick start.
+- **First-boot Wi-Fi key is 16 hex characters** (64 bits, was 12), and if
+  the preset cannot be applied the radios stay off instead of broadcasting
+  an open network.
+- **Watchdog defaults are explicit and cheaper on mobile data.** Failover
+  is on by default (as before, now stated in `/etc/config/wanwatch`); while
+  the wired uplink works, the cellular side is pinged every 30 s instead of
+  every 5 s (`cell_interval`, roughly 0.3 MB/day), and `cell_check '0'`
+  turns cellular pinging off entirely. The switch-over route follows a
+  changed cellular gateway.
+- **AutoWAN can be pinned or switched off** (`/etc/config/autowan`:
+  `enabled`, `wan_port`, `reprobe_interval`). Switch failures no longer
+  persist a role the hardware does not have, the gateway check is bound to
+  the wired WAN device, and an upstream that appears without a link change
+  is found by a slow re-probe.
+- **Reproducible build.** `config.diffconfig` in the repo root pins the
+  release configuration, and the device profile itself selects the full
+  WWAN/LuCI package set. `IMAGE_SIZE` now guarantees overlay headroom.
+- **Install tooling validates its input.** `make_install_chunks.py` checks
+  the OKLI header and CRCs, the board metadata and the loader fields, and
+  refuses a wrong board's image; the repack scripts are deterministic and
+  refuse to silently drop trailing bytes.
 
 ## What's new in v1.2.0
 
 - **Wi-Fi on at first boot.** After installation or a reset the radio is
   switched on with a network of its own: the name is `3Q-P1-T01-XXXX` (the
   last four digits of the router's Ethernet address) and it is protected by
-  WPA2 with a random 12-character key, so the router works straight away and
+  WPA2 with a random key (16 hex characters since v1.3.0), so the router works straight away and
   never broadcasts an open network by default. Upgrades keep the existing
   Wi-Fi settings as they are.
 - **Cellular uplink included.** A `wwan` interface (protocol **Cellular
@@ -64,8 +216,8 @@ and queried automatically.
 - Automatic binding and status reporting for the built-in LM9105 modem, and a
   complete set-up (interface, APN lookup, retry pauses, reconnection) that
   works for any supported replacement card too.
-- `wan-watch` internet LED, connectivity checks and optional wired-to-cellular
-  failover.
+- `wan-watch` internet LED, connectivity checks and wired-to-cellular
+  failover (on by default, can be turned off).
 - zram swap tuned for 64 MB RAM: 48 MiB, LZ4, `vm.swappiness=100`,
   `vm.page-cluster=0`.
 - ath79 fixes for this board: EHCI/USB PHY bring-up, GPIO/pinmux cleanup, and
@@ -112,16 +264,16 @@ The sysupgrade image is **not** a standalone first-install image: it relies on
 the OpenWrt loader already being present at `0x580000`. Use the four install
 chunks for a first install or recovery.
 
-### v1.2.0 checksums
+### v1.3.2 checksums
 
 | File | SHA256 |
 |---|---|
-| `openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin` | `4724af2604818d714ebed284a19ef9e6d46414242fe0472ec835bf74f87bd4a6` |
-| `openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin` | `3945ee04b49e7d1450850d7c7205e782b4337fb2f58752e0697a26aaaf65ab99` |
-| `fwconcat0.bin` | `6757c6826221082cea45ae7c42f8131507d7d4e29a4d100bc4b49560cdd6ceae` |
-| `fwconcat1.bin` | `14c1f05c4f035fabaf08c253be1e3b48aad6c16bd275454fb1dffd5231310c4a` |
-| `fwconcat2.bin` | `522acd0fbc1415184348320e134c24856a0f1fee4348aec1852eff0f8e1f3fd8` |
-| `loader.bin` | `9436a973fa18c91d6cf41d0d99116d814b55c8587ea80ddae61f9380278b7c93` |
+| `openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin` | `60cd219661d948a464d42d5512ee0c375051e672f5ebb28c0114bc017703008e` |
+| `openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin` | `65aa7da594ee1a09ed542227ab632d1225e5daa0a4be5ef9bb7e6a19751c1790` |
+| `fwconcat0.bin` | `a7c0dd502493253da9a0d0854fd433ded401f72b0020e44ac9de0e8f167a392e` |
+| `fwconcat1.bin` | `c82daeab8a91fdc1f79a0dba7be6072ba958cceb97b093df42ecdf4d1adb4713` |
+| `fwconcat2.bin` | `8386bf357d4abb98eaceada4a94cfaa5646f0274067328870bf52b33fc80ae1d` |
+| `loader.bin` | `d7b01bd8893a78f1dd3969fa0b0606dfcd938945714cacb114b2f45843c56e7a` |
 
 Verify a download with:
 
@@ -129,7 +281,18 @@ Verify a download with:
 sha256sum -c SHA256SUMS.txt
 ```
 
-The v1.1.0 images remain on the Releases page for reference.
+Images are signed with usign key `d66195378bd2f327` (public key in
+the rootfs at `/etc/opkg/keys/`); sysupgrade verifies signature and
+`3q,p1-t01` board metadata before writing.
+
+**Pinning a jack warning:** in Network, Failover & jacks, pinning
+the WAN to the jack your PC is plugged into will cut your LAN
+connection to the router. The jacks are not labelled 1/2 on the
+case; if you lock yourself out, move the cable to the other jack
+or factory-reset (hold reset 5 s). Leave it on Auto unless you
+know which jack is which.
+
+The v1.2.0 and v1.1.0 images remain on the Releases page for reference.
 
 ---
 
@@ -214,11 +377,15 @@ At the prompt, set the IP addresses and TFTP-boot the initramfs:
 ```text
 setenv ipaddr 192.168.1.1
 setenv serverip 192.168.1.2
-tftp 0x81800000 openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin
-bootm 0x81800000
+tftp 0x82000000 openwrt-ath79-generic-3q_p1-t01-initramfs-kernel.repacked.bin
+bootm 0x82000000
 ```
 
-If TFTP fails, check the PC IP, the TFTP server root, and the firewall. Wait
+The load address `0x82000000` keeps the compressed image clear of
+where the kernel decompresses itself (`0x80060000`, about 26 MB);
+do not lower it toward `0x81800000`, which the decompressed kernel
+can overwrite. If TFTP fails, check the PC IP, the TFTP server
+root, and the firewall. Wait
 for the initramfs to boot; press **Enter** if the console shows:
 
 ```text
@@ -277,7 +444,11 @@ dd if=/dev/mtd6 bs=64k 2>/dev/null | sha256sum   # fwconcat2
 dd if=/dev/mtd3 bs=64k 2>/dev/null | sha256sum   # loader
 ```
 
-Compare the hashes with the table above. If any hash differs, rewrite that
+Compare the hashes with the `fwconcat0.bin`, `fwconcat1.bin`,
+`fwconcat2.bin` and `loader.bin` rows of the checksum table above (the
+chunk files are padded to the full partition size, so a full-partition
+read-back hashes to the same value; the sysupgrade and initramfs rows are
+different files and will not match). If any hash differs, rewrite that
 partition before continuing.
 
 Then reboot:
@@ -303,7 +474,7 @@ installation should remain manageable.
 
 The Wi-Fi network is already running: look for **`3Q-P1-T01-XXXX`** (the last
 four digits of the router's Ethernet MAC address). Its WPA2 key is a random
-12-character string created at first boot. Read it in LuCI under
+16-character hex string created at first boot. Read it in LuCI under
 **Network → Wireless** (Edit next to the network) or on the console:
 
 ```sh
@@ -317,9 +488,12 @@ the **Enable** switch in **Network → Wireless**, or
 uci set wireless.radio0.disabled='1'; uci commit wireless; wifi reload
 ```
 
-The radio is only set up this way on the first boot after an installation or a
-factory reset; later boots and upgrades leave the wireless configuration as it
-is. Set a root password in LuCI before exposing the router to the internet.
+The preset runs on the first boot after an installation or a factory reset.
+An upgrade with settings kept leaves a wireless network you configured
+yourself exactly as it is, but an untouched default open `OpenWrt` network
+is secured automatically (new `3Q-P1-T01-XXXX` name, random WPA2 key in
+LuCI) — older versions could leave that network open. Set a root password
+in LuCI before exposing the router to the internet.
 
 ---
 
@@ -357,14 +531,14 @@ adds what is missing:
 - The firewall `wan` zone gains the `wwan` network; software flow offloading is
   switched on if the option was not set.
 - The hostname becomes `3Q-P1-T01` unless it was changed before.
-- **Wi-Fi is not changed.** An existing network stays exactly as it is — an
-  open network called `OpenWrt` stays open. Set an encryption key in
-  **Network → Wireless** after the upgrade. The new first-boot Wi-Fi preset
-  (radio on, unique name, random WPA2 key) is applied only after a factory
-  reset or a fresh installation.
+- **Wi-Fi:** a network you configured yourself stays exactly as it is.
+  An untouched default open network called `OpenWrt` is secured
+  automatically on upgrade (since v1.3.0): it becomes `3Q-P1-T01-XXXX`
+  with a random WPA2 key, shown in **Network → Wireless** — read it
+  there from a wired computer before joining by phone.
 
 A settings backup taken on an older version contains only the settings, not the
-new defaults. After restoring such a backup on v1.2.0, either create the
+new defaults. After restoring such a backup, either create the
 `wwan` interface by hand (see [Cellular modem](#cellular-modem)) or reset the
 router to factory defaults and enter your settings again.
 
@@ -460,7 +634,21 @@ All four behaviours above were tested on hardware.
 
 With no upstream, exactly one linked port is kept as LAN and the other port is
 left as the WAN placeholder. If both or neither are linked, the default is
-WAN=port 1 and LAN=port 2.
+WAN=port 1 and LAN=port 2. An upstream that appears without a link change is
+found by a slow re-probe (every 600 s by default).
+
+AutoWAN trusts whatever answers DHCP/PPPoE on a jack: a rogue DHCP server
+plugged into the LAN jack can flip the roles. Settings are in
+`/etc/config/autowan`:
+
+```text
+config main 'main'
+	option enabled '1'            # 0 turns AutoWAN off
+	# option wan_port '1'         # pin the WAN jack (1 or 2), no probing
+	option reprobe_interval '600' # seconds; 0 = never re-probe
+```
+
+Restart the service after changing them (`/etc/init.d/autowan restart`).
 
 Useful commands:
 
@@ -548,20 +736,22 @@ need their USB mode switched to QMI/MBIM or NCM with an AT command.
 
 ### How the cellular side works
 
-- **Binding** (`/usr/sbin/wwan-bind`): for USB modems the kernel's tables do not
-  know, the serial driver claims the vendor-specific interfaces so that AT
-  ports exist, and `qmi_wwan` is bound to the highest vendor-specific
-  interface with three endpoints that is followed by another interface (the
-  data interface). The guess is confirmed with a QMI request; a modem that has
-  just been powered on gets up to a minute to answer, and a port that never
-  answers is handed back to the serial driver. The wildcard driver ID used for
-  binding is removed again immediately so serial ports keep working on the
-  next enumeration.
-- **One talker at a time** (`/usr/share/wwan/modem.sh`): every QMI/MBIM query
-  made by the scripts takes a lock (`/var/run/wwan-modem.lock`) and runs with
-  a time limit, because two programs asking the LM9105 at once can stop it
-  answering altogether. Use `ifdown wwan` before running `uqmi` by hand, and
-  `ifup wwan` afterwards.
+- **Binding** (`/usr/sbin/wwan-bind`): for known USB modems the kernel's tables
+  do not know (the built-in LM9105, plus any `vid:pid` lines added to
+  `/etc/wwan-bind.ids`), the serial driver claims the vendor-specific
+  interfaces so that AT ports exist, and `qmi_wwan` is bound to the highest
+  vendor-specific interface with three endpoints that is followed by another
+  interface (the data interface). The guess is confirmed with a QMI request;
+  a modem that has just been powered on gets up to a minute to answer, and a
+  port that never answers is handed back to the serial driver. The QMI
+  wildcard driver ID used for binding is removed again immediately so serial
+  ports keep working on the next enumeration. Unknown USB devices are never
+  grabbed by this heuristic.
+- **One talker at a time** (`/usr/share/wwan/modem.sh`): every QMI, MBIM and
+  AT query made by the scripts takes a lock (`/var/run/wwan-modem.lock`) and
+  runs with a time limit, because two programs asking the LM9105 at once can
+  stop it answering altogether. Use `ifdown wwan` before running `uqmi` by
+  hand, and `ifup wwan` afterwards.
 - **Connection attempts**: a failed attempt is followed by a pause that starts
   at 30 s and doubles up to 5 minutes, so a modem without coverage is not
   hammered; the pause resets after 15 minutes without attempts, when the modem
@@ -596,8 +786,10 @@ need their USB mode switched to QMI/MBIM or NCM with an AT command.
 ### Internet LED and watchdog (wan-watch)
 
 `/usr/sbin/wan-watch` runs as a service from `/etc/init.d/wanwatch`. Every few
-seconds it checks both uplinks separately by pinging public addresses through
-each interface (`1.1.1.1` and `8.8.8.8` by default) and drives the green
+seconds it checks the wired uplink by pinging public addresses through it
+(`1.1.1.1` and `8.8.8.8` by default); the cellular uplink is checked the same
+way, but while the wired uplink works only every `cell_interval` seconds
+(30 by default, roughly 0.3 MB of mobile data a day), and it drives the green
 internet LED:
 
 | LED | Meaning |
@@ -621,7 +813,9 @@ Settings are in `/etc/config/wanwatch`:
 config main 'main'
 	option enabled '1'          # 0 stops the service
 	option interval '5'         # seconds between checks
-	option failover '1'         # 0 never sends traffic over cellular
+	option failover '1'         # on by default; 0 never sends traffic over cellular
+	option cell_interval '30'   # seconds between cellular checks while wired works
+	# option cell_check '0'     # never ping through cellular at all
 	option targets '1.1.1.1 8.8.8.8'
 ```
 
@@ -639,16 +833,18 @@ picked up the next time the service starts (`/etc/init.d/wanwatch restart`).
 | Hostname | `3Q-P1-T01` |
 | LAN | `192.168.1.1/24`, DHCP server on |
 | Ethernet | AutoWAN: either jack can be WAN, the other LAN |
-| Wi-Fi | radio on, SSID `3Q-P1-T01-XXXX`, WPA2-PSK, random 12-character key, country VN |
+| Wi-Fi | radio on, SSID `3Q-P1-T01-XXXX`, WPA2-PSK, random 16-hex-character key, country VN |
 | Cellular | `wwan` interface: protocol **Cellular modem**, APN `auto`, PDP type `ip`, metric 50, in the `wan` firewall zone |
 | Firewall | software flow offloading on; `wan` zone contains `eth0.1` (wired WAN) and `wwan` |
 | Wired WAN | metric 10 |
-| Watchdog | `wan-watch` enabled; LED `green:internet`; failover allowed |
+| Watchdog | `wan-watch` enabled; LED `green:internet`; failover on, cellular checked every 30 s while wired works |
 | Swap | zram 48 MiB, LZ4, `swappiness=100`, `page-cluster=0` |
 | Root password | none (set one at first login) |
 
 The first-boot defaults are applied by scripts in `/etc/uci-defaults/`
-(`97-wifi-preset`, `98-uplink-defaults`, `99-zram-tuning`). They run only on
+(`94-https-redirect`, `95-led-defaults`,
+`96-wifi-secure-default`, `97-wifi-preset`, `98-uplink-defaults`,
+`99-zram-tuning`). They run only on
 the first boot of an installation or after a factory reset; a later upgrade
 keeps existing settings and only fills in what is missing (`98` adds the
 `wwan` interface, firewall rule, metric and flow offloading if absent, and
@@ -687,6 +883,9 @@ The board-specific sources are in this repository:
 sdk/board-3q/ar9341_3q_p1-t01.dts       board device tree
 sdk/board-3q/files/                     OpenWrt files/ overlay:
   etc/init.d/autowan, wwan, wanwatch      services
+  etc/uci-defaults/94-https-redirect     LuCI HTTPS redirect on
+  etc/uci-defaults/95-led-defaults       LAN activity LED
+  etc/uci-defaults/96-wifi-secure-default secure untouched open default Wi-Fi
   etc/uci-defaults/97-wifi-preset        first-boot Wi-Fi (radio on, WPA2 key)
   etc/uci-defaults/98-uplink-defaults    wwan interface, metrics, flow offload, hostname
   etc/uci-defaults/99-zram-tuning        zram tuning (from v1.0.0)
@@ -694,6 +893,7 @@ sdk/board-3q/files/                     OpenWrt files/ overlay:
   etc/hotplug.d/net/20-wwan-ifup         start cellular interfaces
   etc/hotplug.d/usbmisc/20-wwan-ifup     start cellular interfaces (QMI/MBIM)
   etc/config/wanwatch                    watchdog settings
+  etc/config/autowan                     AutoWAN settings
   lib/netifd/proto/wwan.sh               "Cellular modem" protocol (replaces the
                                          stock package/network/utils/wwan/files/wwan.sh)
   usr/share/wwan/modem.sh                modem lock and time-limited commands
@@ -705,6 +905,7 @@ sdk/board-3q/files/                     OpenWrt files/ overlay:
   usr/share/rpcd/acl.d/luci-mod-status-modem.json
   www/luci-static/resources/protocol/wwan.js       protocol form
   www/luci-static/resources/view/p1t01/modem.js    Status -> Modem page
+  www/luci-static/resources/view/p1t01/uplinks.js  Network -> Failover & jacks
   www/luci-static/resources/view/status/include/35_modem.js   overview panel
 sdk/board-3q/gen_apn_list.py            regenerates apn.list from AOSP apns-full-conf.xml
 sdk/board-3q/gen_patches.py             generates the ath79 kernel patches
@@ -724,25 +925,26 @@ Build outline:
    `921-phy-ar7200-usb-3q-p1-t01.patch`, copies the DTS, and patches
    `target/linux/ath79/image/generic.mk` and
    `target/linux/ath79/generic/base-files/etc/board.d/02_network`.
-   The script was written for the original Docker layout (`/work/owrt`,
-   `/work/k6`, `/host`); adjust the constants at the top for your tree.
+   The script defaults to the original Docker layout (`/work/owrt`,
+   `/work/k6`, `/host`); override with the `OWRT`, `KERNEL_SRC` and
+   `BOARD_DIR` environment variables for another tree.
 4. Copy the contents of `sdk/board-3q/files/` into the OpenWrt `files/`
    overlay, keeping the file modes: scripts in `etc/init.d`, `etc/uci-defaults`,
    `etc/hotplug.d/*`, `lib/netifd/proto`, `usr/bin` and `usr/sbin` must be
    executable (`chmod 755`); the rest stay `644`. In the build tree
    (`/work/owrt/files`) the overlay is merged into the root filesystem, so
    `lib/netifd/proto/wwan.sh` replaces the stock WWAN protocol script.
-5. Configure the target:
+5. Configure the target with the shipped release configuration, which
+   pins the exact package set of the release images:
 
-   ```text
-   Target: ath79
-   Subtarget: generic
-   Target profile: 3Q P1-T01
+   ```sh
+   cp config.diffconfig .config
+   make defconfig
    ```
 
-   Enable at least the USB/WWAN and zram packages listed above, plus LuCI.
-   `CONFIG_TARGET_ath79_generic_DEVICE_3q_p1-t01=y` and
-   `CONFIG_TARGET_ROOTFS_INITRAMFS=y` are required for the initramfs build.
+   (Target `ath79/generic`, profile **3Q P1-T01**; the device profile
+   itself also selects the WWAN package set, so a hand-made configuration
+   with LuCI enabled builds a working image too.)
 6. Build:
 
    ```sh
@@ -768,7 +970,7 @@ Build outline:
    python3 sdk/board-3q/make_install_chunks.py \
        bin/targets/ath79/generic/openwrt-ath79-generic-3q_p1-t01-squashfs-sysupgrade.bin \
        loader-3q_p1-t01.uImage \
-       sdk/out/v1.2.0-install
+       sdk/out/v1.3.1-install
    ```
 
 The sysupgrade image does not need the loader/initramfs repack; those are only
@@ -797,7 +999,16 @@ python3 sdk/board-3q/gen_apn_list.py APNS-CONF.XML \
   with real traffic were not exercised end-to-end.
 - The board has only 64 MB RAM. The zram tuning helps, but heavy packages can
   still exhaust memory.
-- Wi-Fi is 2.4 GHz only on this board.
+- Wi-Fi is 2.4 GHz only on this board, WPA2 only (no WPA3/SAE), and
+  the regulatory country defaults to VN; change it in
+  **Network → Wireless** if you are elsewhere.
+- The userland is frozen at OpenWrt 24.10.0 / kernel 6.6.73
+  (February 2025) — this is a final image, not a maintained distro;
+  whatever was fixed upstream since is not in it, and opkg feeds
+  cannot change that. Treat the LAN as the trust boundary, keep the
+  root password set, and do not expose LuCI/SSH to the internet.
+- The modem status hints and this README are English only; no
+  translation packages are included (64 MB RAM / 8 MB flash).
 - `sysupgrade -n` keeps `/etc/config`, the root password and the SSH host keys
   on OpenWrt 24.10. Use a factory reset, the reset button or
   `jffs2reset -y && reboot` for a clean first boot.

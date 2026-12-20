@@ -20,8 +20,9 @@ esac
 dev=$(basename "$DEVPATH")
 dev=${dev%%:*}
 tag=/var/run/wwan-bind-$dev
-# a tag left by a binder that was killed is a minute old
-[ -n "$(find "$tag" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$tag" 2>/dev/null
+# a tag left by a binder that was killed is over three minutes old
+# (a live binder may run that long: settling plus QMI validation)
+[ -n "$(find "$tag" -maxdepth 0 -mmin +3 2>/dev/null)" ] && rmdir "$tag" 2>/dev/null
 mkdir "$tag" 2>/dev/null || exit 0
 
 # in the background: the binder waits for the kernel's own drivers first

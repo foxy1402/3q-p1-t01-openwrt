@@ -1,0 +1,11 @@
+{
+	"luci-mod-network-uplinks": {
+		"description": "Grant access to failover and AutoWAN settings",
+		"read": {
+			"uci": [ "wanwatch", "autowan" ]
+		},
+		"write": {
+			"uci": [ "wanwatch", "autowan" ]
+		}
+	}
+}

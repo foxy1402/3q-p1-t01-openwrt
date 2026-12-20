@@ -24,3 +24,6 @@
 # Portable uImage/LZMA repacking helpers used for the install payloads
 !/repack_initramfs_lz.py
 !/repack_loader_lz.py
+
+# Reproducible release configuration (scripts/diffconfig.sh output)
+!/config.diffconfig

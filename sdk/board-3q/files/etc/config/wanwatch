@@ -1,8 +1,17 @@
 # Internet LED, connectivity check and wired-to-cellular switch-over (wan-watch).
+# Failover is ON by default: while the wired uplink is up but has no internet
+# and the cellular connection has, traffic goes over cellular.  Checking the
+# cellular side costs a little mobile data (one ping per cell_interval while
+# the wired uplink is healthy, roughly 0.3 MB a day at the default 30 s).
 config main 'main'
 	option enabled '1'
 	option interval '5'
-	# 0 never sends traffic over the cellular connection
-	# option failover '1'
+	option failover '1'
+	# seconds between cellular checks while the wired uplink works;
+	# 0 checks cellular every interval, like the wired side
+	option cell_interval '30'
+	# 0 never pings through the cellular connection at all; failover then
+	# trusts the cellular interface being up
+	# option cell_check '0'
 	# addresses pinged through each uplink; the default is 1.1.1.1 and 8.8.8.8
 	# option targets '1.1.1.1 8.8.8.8'

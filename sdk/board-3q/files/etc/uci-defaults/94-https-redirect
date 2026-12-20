@@ -1,0 +1,13 @@
+#!/bin/sh
+# Send the web interface to HTTPS so the root password does not cross
+# the LAN/Wi-Fi in cleartext on every login.  The certificate is
+# self-signed, so the browser warns once; that is the lesser evil and
+# what vendor routers do.  Only set it if the user has not chosen.
+if [ -z "$(uci -q get uhttpd.main.redirect_https)" ] || \
+   [ "$(uci -q get uhttpd.main.redirect_https)" = 0 ]; then
+	# stock ships 0; a deliberate user choice of 0 after this script
+	# has run once is kept, because uci-defaults run only once
+	uci -q set uhttpd.main.redirect_https=1
+	uci -q commit uhttpd
+fi
+exit 0

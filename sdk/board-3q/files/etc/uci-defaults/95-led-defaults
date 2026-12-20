@@ -1,0 +1,19 @@
+#!/bin/sh
+# Vendor-style lights out of the box:
+#   green internet  on = internet works, blinking = link but no internet,
+#                   off = no uplink (driven by wan-watch)
+#   red network     on = no internet on either uplink (wan-watch)
+#   green network   LAN/Wi-Fi bridge activity (this default)
+# Only set the activity LED if the user has no LED config of their own.
+
+[ -n "$(uci -q show system | grep '=led$')" ] && exit 0
+uci -q batch <<'EOF'
+add system led
+set system.@led[-1].name='LAN activity'
+set system.@led[-1].sysfs='green:network'
+set system.@led[-1].trigger='netdev'
+set system.@led[-1].dev='br-lan'
+set system.@led[-1].mode='link tx rx'
+commit system
+EOF
+exit 0
